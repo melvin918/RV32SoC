@@ -1,0 +1,134 @@
+# ==========================================
+# 工具鏈與參數設定
+# ==========================================
+# 請確認你的 RISC-V GCC 名稱，若為 32 位元版本請將 64 改為 32
+RV_GCC     = riscv64-unknown-elf-gcc
+RV_OBJCOPY = riscv64-unknown-elf-objcopy
+VERILATOR  = verilator
+
+# 指定編譯架構為 RV32IM (務必加上 M 才能支援乘除法指令)
+RV_ARCH    = -march=rv32im -mabi=ilp32 -nostdlib -nostartfiles -Ttext=0x0
+
+# ==========================================
+# 路徑與檔案定義
+# ==========================================
+V_SRC_DIR  = ./Veri_Src
+TEST_DIR   = ./test_source
+
+# 頂層模組：soc_top.v（內含 core_top + bus + dpram）
+TOP_MODULE = soc_top
+V_TOP      = $(V_SRC_DIR)/$(TOP_MODULE).v
+
+# C++ Testbench 檔案
+TB_CPP     = $(TEST_DIR)/tb.cpp $(TEST_DIR)/sim_mem.cpp
+
+# 組合語言測試檔
+TEST_S     = $(TEST_DIR)/test.S
+TEST_ELF   = $(TEST_DIR)/test.elf
+TEST_BIN   = $(TEST_DIR)/test.bin
+
+# ==========================================
+# 執行規則 (Target Rules)
+# ==========================================
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr
+
+# 預設輸入 make 時，同時編譯組語與 Verilog 硬體
+all: build_rv build_sim
+
+# 1. 編譯 RISC-V 組合語言 (test.S -> test.elf -> test.bin)
+build_rv: $(TEST_S)
+	$(RV_GCC) $(RV_ARCH) -o $(TEST_ELF) $(TEST_S)
+	$(RV_OBJCOPY) -O binary $(TEST_ELF) $(TEST_BIN)
+
+# 2. 呼叫 Verilator 將 Verilog 轉成 C++ 模型，並與 tb.cpp 編譯出執行檔
+build_sim:
+	$(VERILATOR) -Wno-fatal -I$(V_SRC_DIR) --cc --top-module $(TOP_MODULE) $(V_TOP) --exe $(TB_CPP) --trace --build
+
+# 3. 執行模擬 (對應你之前的 make run)
+run:
+	mkdir -p log
+	./obj_dir/V$(TOP_MODULE) $(TEST_BIN)
+
+# 4. 開啟波形圖 (對應你之前的 make wave)
+wave:
+	gtkwave wave.vcd &
+
+# 5. 執行 riscv-tests ISA 測試 (rv32ui + rv32um)
+#    make isa              -> 全部
+#    make isa T="add mul"  -> 只跑指定的測試
+isa: build_sim
+	./run_isa.sh $(T)
+
+# 7. console 測試：console MMIO 印字 + halt，並檢查 bus 回應選擇
+#    預期：印出 A、x11 = 12345678、x12 = 12340a78、[HALT]
+CTEST_S   = $(TEST_DIR)/console_test.S
+CTEST_ELF = $(TEST_DIR)/console_test.elf
+CTEST_BIN = $(TEST_DIR)/console_test.bin
+
+ctest: build_sim
+	$(RV_GCC) $(RV_ARCH) -o $(CTEST_ELF) $(CTEST_S)
+	$(RV_OBJCOPY) -O binary $(CTEST_ELF) $(CTEST_BIN)
+	mkdir -p log
+	./obj_dir/V$(TOP_MODULE) $(CTEST_BIN)
+	@echo "---- log/console.log ----"
+	@cat log/console.log
+
+# 9. CSR 測試 (Zicsr)
+#    (1) 單元測試 tb_exe_system_type.v：直接檢查 csr_we（rs1=x0 / uimm=0 不寫）
+#    (2) 全 SoC 測試 csr_test.S：6 條指令功能 + MEM->EXE / WB->EXE 冒險 + 唯讀 CSR
+#    預期：兩個都印出 [PASS]
+CSR_ARCH     = -march=rv32im_zicsr -mabi=ilp32 -nostdlib -nostartfiles -Ttext=0x0
+CSRTEST_S    = $(TEST_DIR)/csr_test.S
+CSRTEST_ELF  = $(TEST_DIR)/csr_test.elf
+CSRTEST_BIN  = $(TEST_DIR)/csr_test.bin
+CSR_UNIT_TB  = $(TEST_DIR)/tb_exe_system_type.v
+CSR_UNIT_DIR = obj_dir_csr_unit
+
+csr: build_sim
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_exe_system_type \
+		$(CSR_UNIT_TB) $(V_SRC_DIR)/exe_system_type.v -Mdir $(CSR_UNIT_DIR) > /dev/null
+	./$(CSR_UNIT_DIR)/Vtb_exe_system_type | tee $(CSR_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(CSR_UNIT_DIR)/result.log
+	$(RV_GCC) $(CSR_ARCH) -o $(CSRTEST_ELF) $(CSRTEST_S)
+	$(RV_OBJCOPY) -O binary $(CSRTEST_ELF) $(CSRTEST_BIN)
+	$(RV_OBJDUMP) -d $(CSRTEST_ELF) > $(TEST_DIR)/csr_test.dump
+	mkdir -p log
+	./obj_dir/V$(TOP_MODULE) $(CSRTEST_BIN)
+
+# 8. 裸機 C 程式：boot.S + util.c + kprintf.c + <PROG>.c，用 link.ld 連結
+#    make hello                 -> 編譯並模擬 helloworld.c
+#    make crun PROG=boot_test   -> 編譯並模擬其他 C 程式
+#    產物：test_source/<PROG>.elf / .bin / .dump（反組譯）
+PROG      ?= helloworld
+C_ARCH     = -march=rv32im -mabi=ilp32 -nostdlib -nostartfiles
+C_FLAGS    = $(C_ARCH) -ffreestanding -O2 -Wall -Wextra \
+             -T $(TEST_DIR)/link.ld -Wl,--no-warn-rwx-segments
+C_RT_SRCS  = $(TEST_DIR)/boot.S $(TEST_DIR)/util.c $(TEST_DIR)/kprintf.c
+C_HDRS     = $(TEST_DIR)/soc_reg.h $(TEST_DIR)/util.h $(TEST_DIR)/kprintf.h $(TEST_DIR)/link.ld
+RV_OBJDUMP = riscv64-unknown-elf-objdump
+
+$(TEST_DIR)/%.elf: $(TEST_DIR)/%.c $(C_RT_SRCS) $(C_HDRS)
+	$(RV_GCC) $(C_FLAGS) -o $@ $(C_RT_SRCS) $<
+	$(RV_OBJDUMP) -d $@ > $(TEST_DIR)/$*.dump
+
+$(TEST_DIR)/%.bin: $(TEST_DIR)/%.elf
+	$(RV_OBJCOPY) -O binary $< $@
+
+crun: build_sim $(TEST_DIR)/$(PROG).bin
+	mkdir -p log
+	./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/$(PROG).bin
+	@echo "---- log/console.log ----"
+	@cat log/console.log
+
+.PRECIOUS: $(TEST_DIR)/%.elf
+
+hello:
+	$(MAKE) crun PROG=helloworld
+
+# 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
+clean:
+	rm -rf obj_dir obj_dir_csr_unit
+	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump
+	rm -f wave.vcd
+	rm -rf isa_build
+	
