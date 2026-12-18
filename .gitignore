@@ -7,3 +7,5 @@ log/
 *.bin
 *.dump
 *.bak
+riscv-tests/
+riscv-tests/
