@@ -30,7 +30,7 @@ TEST_BIN   = $(TEST_DIR)/test.bin
 # ==========================================
 # 執行規則 (Target Rules)
 # ==========================================
-.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint
 
 # 預設輸入 make 時，同時編譯組語與 Verilog 硬體
 all: build_rv build_sim
@@ -95,6 +95,25 @@ csr: build_sim
 	mkdir -p log
 	./obj_dir/V$(TOP_MODULE) $(CSRTEST_BIN)
 
+# 10. CLINT 測試
+#    (1) 單元測試 tb_clint.v：暫存器讀寫、mtime 遞增、中斷線
+#    (2) 全 SoC 測試 clint_test.S：經由 bus 讀寫 CLINT
+#    預期：兩個都印出 [PASS]
+CLINTTEST_S    = $(TEST_DIR)/clint_test.S
+CLINTTEST_ELF  = $(TEST_DIR)/clint_test.elf
+CLINTTEST_BIN  = $(TEST_DIR)/clint_test.bin
+CLINT_UNIT_DIR = obj_dir_clint_unit
+
+clint: build_sim
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_clint \
+		$(TEST_DIR)/tb_clint.v $(V_SRC_DIR)/clint.v -Mdir $(CLINT_UNIT_DIR) > /dev/null
+	./$(CLINT_UNIT_DIR)/Vtb_clint | tee $(CLINT_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(CLINT_UNIT_DIR)/result.log
+	$(RV_GCC) $(RV_ARCH) -o $(CLINTTEST_ELF) $(CLINTTEST_S)
+	$(RV_OBJCOPY) -O binary $(CLINTTEST_ELF) $(CLINTTEST_BIN)
+	mkdir -p log
+	./obj_dir/V$(TOP_MODULE) $(CLINTTEST_BIN)
+
 # 8. 裸機 C 程式：boot.S + util.c + kprintf.c + <PROG>.c，用 link.ld 連結
 #    make hello                 -> 編譯並模擬 helloworld.c
 #    make crun PROG=boot_test   -> 編譯並模擬其他 C 程式
@@ -127,7 +146,7 @@ hello:
 
 # 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
 clean:
-	rm -rf obj_dir obj_dir_csr_unit
+	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit
 	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump
 	rm -f wave.vcd
 	rm -rf isa_build

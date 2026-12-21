@@ -10,8 +10,9 @@ module soc_top (
 
 );
     
-    localparam NrDevices = 2;
+    localparam NrDevices = 3;
     localparam DevConsole = 1;
+    localparam DevClint = 2;
     localparam NrHosts = 1;
     localparam HostCore = 0;
     localparam DevRam = 0;
@@ -52,6 +53,12 @@ module soc_top (
     assign cfg_device_addr_mask [DevRam] = ~(MemSize - 1);   
     assign cfg_device_addr_base [DevConsole] = 32'h0020_0000;
     assign cfg_device_addr_mask [DevConsole] = ~32'h000F_FFFF;
+    assign cfg_device_addr_base [DevClint] = 32'h0200_0000;
+    assign cfg_device_addr_mask [DevClint] = ~32'h0000_FFFF;
+
+    // clint interrupt lines (to be connected to core_top in stage 2)
+    logic timer_irq;
+    logic software_irq;
 
     bus #(
         .NrDevices (NrDevices),
@@ -134,6 +141,24 @@ module soc_top (
         .rdata_o (device_rdata [DevConsole]),
         .err_o (device_err [DevConsole]),
         .halt_o (halt_o)
+    );
+
+    clint clint0 (
+        .clk_i (clk_i),
+        .rst_i (rst_i),
+
+        .req_i (device_req [DevClint]),
+        .we_i (device_we [DevClint]),
+        .be_i (device_be [DevClint]),
+        .addr_i (device_addr [DevClint]),
+        .wdata_i (device_wdata [DevClint]),
+
+        .rvalid_o (device_rvalid [DevClint]),
+        .rdata_o (device_rdata [DevClint]),
+        .err_o (device_err [DevClint]),
+
+        .timer_irq_o (timer_irq),
+        .software_irq_o (software_irq)
     );
 
     assign device_rvalid [DevRam] = device_req [DevRam];
