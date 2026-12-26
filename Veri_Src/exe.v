@@ -13,6 +13,8 @@ module exe (
     input wire csr_we_i,
     input wire [`CSR_ADDR_WIDTH-1:0] csr_addr_i,
     input wire [`DATA_WIDTH-1:0] csr_rdata_i,
+    input wire [`DATA_WIDTH-1:0] exception_i,
+    input wire [`DATA_WIDTH-1:0] exception_val_i,
 
     //to exe_mem_reg
     output reg reg_we_o,
@@ -28,6 +30,11 @@ module exe (
     output reg [`CSR_ADDR_WIDTH-1:0] csr_waddr_o,
     output reg [`DATA_WIDTH-1:0] csr_wdata_o,
 
+    //to exe_mem_reg (trap info)
+    output wire [`ADDR_WIDTH-1:0] inst_addr_o,
+    output reg [`DATA_WIDTH-1:0] exception_o,
+    output reg [`DATA_WIDTH-1:0] exception_val_o,
+
     //to pipe_ctrl
     output reg [`ADDR_WIDTH-1:0] jump_addr_o,
     output reg jump_en_o,
@@ -37,6 +44,19 @@ module exe (
 
     wire[6:0] opcode = inst_i[6:0];
     wire[6:0] funct7 = inst_i[31:25];
+
+    //trap info: handled in MEM
+    assign inst_addr_o = inst_addr_i;
+
+    //taken jump to a target that is not 4-byte aligned
+    always @(*) begin
+        exception_o = exception_i;
+        exception_val_o = exception_val_i;
+        if ((exception_i == `ZERO) && (jump_en_o == 1'b1) && (jump_addr_o[1:0] != 2'b00)) begin
+            exception_o[`EXC_INST_MISALIGN] = 1'b1;
+            exception_val_o = jump_addr_o;
+        end
+    end
 
     // to exe_i_type
     wire [`RDATA_WIDTH-1:0] i_reg_wdata;

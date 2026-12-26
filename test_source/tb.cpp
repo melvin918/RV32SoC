@@ -40,6 +40,9 @@ int main(int argc,char **argv) {
         return -1;
     }
 
+    // --ext-irq : model external devices, bit 1 ~ 4 of x25 = interrupt line of source 1 ~ 4
+    bool ext_irq = (argc > 2) && (string(argv[2]) == "--ext-irq");
+
     VerilatedVcdC* tfp = new VerilatedVcdC(); 
 
     Vsoc_top *top = new Vsoc_top("soc_top");
@@ -48,6 +51,7 @@ int main(int argc,char **argv) {
 
     sim_mem_load_bin(top->soc_top->data_ram0, string(argv[1]));
     
+    top->irq_src_i = 0;
     top->rst_i = 1;
     for (int i = 0 ; i < 5 ; i ++)
         one_cycle(top, tfp);
@@ -60,6 +64,8 @@ int main(int argc,char **argv) {
 
     for (cycles = 0; cycles < MAX_SIM_CYCLE; cycles++) {
         one_cycle(top, tfp);
+        if (ext_irq)
+            top->irq_src_i = (sim_regs_read(top->soc_top->u_core_top->regfile0, 25) >> 1) & 0xF;
         if (top->halt_o) {
             halted = true;
             break;

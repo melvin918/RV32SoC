@@ -30,7 +30,7 @@ TEST_BIN   = $(TEST_DIR)/test.bin
 # ==========================================
 # 執行規則 (Target Rules)
 # ==========================================
-.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic
 
 # 預設輸入 make 時，同時編譯組語與 Verilog 硬體
 all: build_rv build_sim
@@ -75,20 +75,29 @@ ctest: build_sim
 
 # 9. CSR 測試 (Zicsr)
 #    (1) 單元測試 tb_exe_system_type.v：直接檢查 csr_we（rs1=x0 / uimm=0 不寫）
+#        單元測試 tb_csr.v：trap 進入/返回、mip、固定位元、WB bypass
+#        單元測試 tb_sys_pipe.v：ecall/mret 解碼，PC 與旗標傳到 MEM
 #    (2) 全 SoC 測試 csr_test.S：6 條指令功能 + MEM->EXE / WB->EXE 冒險 + 唯讀 CSR
-#    預期：兩個都印出 [PASS]
+#    預期：全部印出 [PASS]
 CSR_ARCH     = -march=rv32im_zicsr -mabi=ilp32 -nostdlib -nostartfiles -Ttext=0x0
 CSRTEST_S    = $(TEST_DIR)/csr_test.S
 CSRTEST_ELF  = $(TEST_DIR)/csr_test.elf
 CSRTEST_BIN  = $(TEST_DIR)/csr_test.bin
-CSR_UNIT_TB  = $(TEST_DIR)/tb_exe_system_type.v
 CSR_UNIT_DIR = obj_dir_csr_unit
+CSR_UNIT_TBS = tb_exe_system_type tb_csr tb_sys_pipe
 
 csr: build_sim
-	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_exe_system_type \
-		$(CSR_UNIT_TB) $(V_SRC_DIR)/exe_system_type.v -Mdir $(CSR_UNIT_DIR) > /dev/null
-	./$(CSR_UNIT_DIR)/Vtb_exe_system_type | tee $(CSR_UNIT_DIR)/result.log
-	@grep -q "^\[PASS\]" $(CSR_UNIT_DIR)/result.log
+	@mkdir -p $(CSR_UNIT_DIR)
+	@for tb in $(CSR_UNIT_TBS); do \
+		rm -f $(CSR_UNIT_DIR)/$$tb/V$$tb; \
+		$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module $$tb \
+			$(TEST_DIR)/$$tb.v -Mdir $(CSR_UNIT_DIR)/$$tb > /dev/null & \
+	done; wait
+	@for tb in $(CSR_UNIT_TBS); do \
+		./$(CSR_UNIT_DIR)/$$tb/V$$tb > $(CSR_UNIT_DIR)/$$tb.log || exit 1; \
+		cat $(CSR_UNIT_DIR)/$$tb.log; \
+		grep -q "^\[PASS\]" $(CSR_UNIT_DIR)/$$tb.log || exit 1; \
+	done
 	$(RV_GCC) $(CSR_ARCH) -o $(CSRTEST_ELF) $(CSRTEST_S)
 	$(RV_OBJCOPY) -O binary $(CSRTEST_ELF) $(CSRTEST_BIN)
 	$(RV_OBJDUMP) -d $(CSRTEST_ELF) > $(TEST_DIR)/csr_test.dump
@@ -113,6 +122,39 @@ clint: build_sim
 	$(RV_OBJCOPY) -O binary $(CLINTTEST_ELF) $(CLINTTEST_BIN)
 	mkdir -p log
 	./obj_dir/V$(TOP_MODULE) $(CLINTTEST_BIN)
+
+# 11. Trap 測試
+#    trap_test.S   ：ecall / mret、software / timer 中斷、優先權、精確中斷
+#    except_test.S ：所有例外的 mcause / mepc / mtval，以及出錯指令沒有副作用
+#    預期：兩個都印出 [PASS]
+TRAP_PROGS = trap_test except_test
+
+trap: build_sim
+	@mkdir -p log
+	@for p in $(TRAP_PROGS); do \
+		$(RV_GCC) $(CSR_ARCH) -o $(TEST_DIR)/$$p.elf $(TEST_DIR)/$$p.S || exit 1; \
+		$(RV_OBJCOPY) -O binary $(TEST_DIR)/$$p.elf $(TEST_DIR)/$$p.bin || exit 1; \
+		$(RV_OBJDUMP) -d $(TEST_DIR)/$$p.elf > $(TEST_DIR)/$$p.dump; \
+		echo "---- $$p ----"; \
+		./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/$$p.bin || exit 1; \
+	done
+
+# 12. PLIC / 外部中斷測試
+#    (1) 單元測試 tb_plic.v
+#    (2) 全 SoC 測試 plic_test.S（--ext-irq：tb.cpp 用 x25 的 bit 1~4 模擬外設中斷線）
+#    預期：兩個都印出 [PASS]
+PLIC_UNIT_DIR = obj_dir_plic_unit
+
+plic: build_sim
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_plic \
+		$(TEST_DIR)/tb_plic.v -Mdir $(PLIC_UNIT_DIR) > /dev/null
+	./$(PLIC_UNIT_DIR)/Vtb_plic | tee $(PLIC_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(PLIC_UNIT_DIR)/result.log
+	$(RV_GCC) $(CSR_ARCH) -o $(TEST_DIR)/plic_test.elf $(TEST_DIR)/plic_test.S
+	$(RV_OBJCOPY) -O binary $(TEST_DIR)/plic_test.elf $(TEST_DIR)/plic_test.bin
+	$(RV_OBJDUMP) -d $(TEST_DIR)/plic_test.elf > $(TEST_DIR)/plic_test.dump
+	mkdir -p log
+	./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/plic_test.bin --ext-irq
 
 # 8. 裸機 C 程式：boot.S + util.c + kprintf.c + <PROG>.c，用 link.ld 連結
 #    make hello                 -> 編譯並模擬 helloworld.c
@@ -146,7 +188,7 @@ hello:
 
 # 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
 clean:
-	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit
+	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit
 	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump
 	rm -f wave.vcd
 	rm -rf isa_build

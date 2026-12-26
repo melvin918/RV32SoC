@@ -45,23 +45,34 @@ module bus #(
     //  logic [NumBitsHostSel-1:0] host_sel_resp;
     //  logic [NumBitsDeviceSel-1:0] device_sel_resp;
 
-    always_comb begin
-        host_sel_req ='0;
-        for (int i = NrHosts -1; i >= 0; i--) begin
-            if (host_req_i[i]) begin
-                host_sel_req = NumBitsHostSel'(i);
+    // one host : nothing to arbitrate (and no req -> addr -> err -> req loop)
+    generate
+        if (NrHosts == 1) begin : gen_one_host
+            assign host_sel_req = '0;
+        end
+        else begin : gen_arbiter
+            always_comb begin
+                host_sel_req ='0;
+                for (int i = NrHosts -1; i >= 0; i--) begin
+                    if (host_req_i[i]) begin
+                        host_sel_req = NumBitsHostSel'(i);
+                    end
+                end
             end
         end
-    end
+    endgenerate
 
     logic [AddressWidth-1:0] sel_addr;
+    logic addr_hit;                              // 0 = no device at sel_addr
     assign sel_addr = host_addr_i[host_sel_req];
 
     always_comb begin
         device_sel_req = '0;
+        addr_hit = 1'b0;
         for(int j = 0; j < NrDevices; j++) begin
             if ((sel_addr & cfg_device_addr_mask[j]) == cfg_device_addr_base[j]) begin
                 device_sel_req = NumBitsDeviceSel '(j);
+                addr_hit = 1'b1;
             end
         end
     end
@@ -88,7 +99,7 @@ module bus #(
             device_wdata_o[i] = '0;
         
             if (NumBitsDeviceSel'(i) == device_sel_req) begin
-                device_req_o[i] = host_req_i[host_sel_req];
+                device_req_o[i] = host_req_i[host_sel_req] && addr_hit;
                 device_addr_o[i] = sel_addr;
                 device_we_o[i] = host_we_i[host_sel_req];
                 device_be_o[i] = host_be_i[host_sel_req];
@@ -113,7 +124,7 @@ module bus #(
             if (NumBitsHostSel'(j) == host_sel_req) begin
                 host_rvalid_o[j] = device_rvalid_i[device_sel_req];
                 host_rdata_o[j] = device_rdata_i[device_sel_req];
-                host_err_o[j] = device_err_i[device_sel_req];
+                host_err_o[j] = device_err_i[device_sel_req] || !addr_hit;
             end
         end
     end

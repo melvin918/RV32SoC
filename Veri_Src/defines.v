@@ -125,6 +125,28 @@
 `define INST_CSRRSI 3'b110
 `define INST_CSRRCI 3'b111
 
+// system_type (funct3 = 000, selected by inst[31:20])
+`define INST_CSR_PRIV 3'b000
+`define FUNCT12_ECALL 12'h000
+`define FUNCT12_MRET 12'h302
+`define FUNCT12_EBREAK 12'h001
+`define FUNCT12_WFI 12'h105
+
+// fence (runs as nop)
+`define INST_TYPE_FENCE 7'b0001111
+
+// bit position in the exception bus (id -> mem -> interrupt_ctrl), at most one bit is set
+`define EXC_MRET 0
+`define EXC_ECALL 1
+`define EXC_EBREAK 2
+`define EXC_ILLEGAL 3
+`define EXC_INST_MISALIGN 4
+`define EXC_INST_FAULT 5
+`define EXC_LOAD_MISALIGN 6
+`define EXC_LOAD_FAULT 7
+`define EXC_STORE_MISALIGN 8
+`define EXC_STORE_FAULT 9
+
 //--------------------------------------------------------
 // CSR
 `define CSR_ADDR_WIDTH 12

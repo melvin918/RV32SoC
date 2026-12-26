@@ -19,6 +19,9 @@ module id_exe_reg (
     input wire csr_we_i,
     input wire [`CSR_ADDR_WIDTH-1:0] csr_addr_i,
 
+    input wire [`DATA_WIDTH-1:0] exception_i,
+    input wire [`DATA_WIDTH-1:0] exception_val_i,
+
     input wire inst_valid_i,
 
     //to exe
@@ -31,6 +34,9 @@ module id_exe_reg (
 
     output reg csr_we_o,
     output reg [`CSR_ADDR_WIDTH-1:0] csr_addr_o,
+
+    output reg [`DATA_WIDTH-1:0] exception_o,
+    output reg [`DATA_WIDTH-1:0] exception_val_o,
 
     output reg inst_valid_o,
 
@@ -51,6 +57,8 @@ module id_exe_reg (
             rd_o <= `ZERO_REG;
             csr_we_o <= `WRITE_DISABLE;
             csr_addr_o <= {`CSR_ADDR_WIDTH{1'b0}};
+            exception_o <= `ZERO;
+            exception_val_o <= `ZERO;
             inst_valid_o <= 1'b0;
         end
         else if ((stall_i[2] == `STOP) && (stall_i[3] == `STOP)) begin
@@ -64,6 +72,8 @@ module id_exe_reg (
             rd_o <= rd_o;
             csr_we_o <= csr_we_o;
             csr_addr_o <= csr_addr_o;
+            exception_o <= exception_o;
+            exception_val_o <= exception_val_o;
             inst_valid_o <= inst_valid_o;
         end
         else if ((stall_i[2] == `STOP) && (stall_i[3] == `NOSTOP)) begin
@@ -77,6 +87,8 @@ module id_exe_reg (
             rd_o <= `ZERO_REG;
             csr_we_o <= `WRITE_DISABLE;
             csr_addr_o <= {`CSR_ADDR_WIDTH{1'b0}};
+            exception_o <= `ZERO;
+            exception_val_o <= `ZERO;
             inst_valid_o <= 1'b0;
         end
         else if (flush_jump_i == 1'b1) begin
@@ -90,6 +102,8 @@ module id_exe_reg (
             rd_o <= `ZERO_REG;
             csr_we_o <= `WRITE_DISABLE;
             csr_addr_o <= {`CSR_ADDR_WIDTH{1'b0}};
+            exception_o <= `ZERO;
+            exception_val_o <= `ZERO;
             inst_valid_o <= 1'b0;
         end
         else begin 
@@ -103,6 +117,8 @@ module id_exe_reg (
             rd_o <= inst_i[11:7];
             csr_we_o <= csr_we_i;
             csr_addr_o <= csr_addr_i;
+            exception_o <= exception_i;
+            exception_val_o <= exception_val_i;
             inst_valid_o <= inst_valid_i;
 
         end

@@ -18,8 +18,14 @@ module mem (
     input wire [`CSR_ADDR_WIDTH-1:0] csr_waddr_i,
     input wire [`DATA_WIDTH-1:0] csr_wdata_i,
 
+    input wire [`ADDR_WIDTH-1:0] inst_addr_i,
+    input wire [`DATA_WIDTH-1:0] exception_i,
+    input wire [`DATA_WIDTH-1:0] exception_val_i,
+    input wire inst_valid_i,
+
     //from ram
     input wire[`DATA_WIDTH-1:0] ram_data_i,
+    input wire ram_err_i,   //no device at mem_addr_o
     //input wire dataReady_i,
 
     //to mem_wb_reg
@@ -32,11 +38,47 @@ module mem (
     output reg [`DATA_WIDTH-1:0] csr_wdata_o,
 
     //to ram
+    output wire mem_req_o,
     output reg mem_we_o,
     output reg[`ADDR_WIDTH-1:0] mem_addr_o,
-    output reg[`DATA_WIDTH-1:0] mem_data_o
+    output reg[`DATA_WIDTH-1:0] mem_data_o,
+
+    //to interrupt_ctrl
+    output wire [`ADDR_WIDTH-1:0] inst_addr_o,
+    output reg [`DATA_WIDTH-1:0] exception_o,
+    output reg [`DATA_WIDTH-1:0] exception_val_o,
+    output wire inst_valid_o
 
 );
+
+    //trap info (exception only counts when the inst in MEM is valid)
+    assign inst_addr_o = inst_addr_i;
+    assign inst_valid_o = (rst_i == 1'b0) && (inst_valid_i == 1'b1);
+
+    //load / store check
+    wire is_load = (mem_op_i == `LB) || (mem_op_i == `LH) || (mem_op_i == `LW) || (mem_op_i == `LBU) || (mem_op_i == `LHU);
+    wire is_store = (mem_op_i == `SB) || (mem_op_i == `SH) || (mem_op_i == `SW);
+    wire is_half = (mem_op_i == `LH) || (mem_op_i == `LHU) || (mem_op_i == `SH);
+    wire is_word = (mem_op_i == `LW) || (mem_op_i == `SW);
+    wire misalign = ((is_half == 1'b1) && (mem_addr_i[0] != 1'b0)) || ((is_word == 1'b1) && (mem_addr_i[1:0] != 2'b00));
+
+    assign mem_req_o = (inst_valid_o == 1'b1) && ((is_load == 1'b1) || (is_store == 1'b1));
+
+    always @(*) begin
+        exception_o = `ZERO;
+        exception_val_o = `ZERO;
+        if (inst_valid_o == 1'b1) begin
+            exception_o = exception_i;
+            exception_val_o = exception_val_i;
+            if ((exception_i == `ZERO) && (mem_req_o == 1'b1) && ((misalign == 1'b1) || (ram_err_i == 1'b1))) begin
+                exception_o[`EXC_LOAD_MISALIGN] = is_load && misalign;
+                exception_o[`EXC_LOAD_FAULT] = is_load && !misalign;
+                exception_o[`EXC_STORE_MISALIGN] = is_store && misalign;
+                exception_o[`EXC_STORE_FAULT] = is_store && !misalign;
+                exception_val_o = mem_addr_i;
+            end
+        end
+    end
 
     wire [1:0] ram_addr_offset = mem_addr_i[1:0];
 

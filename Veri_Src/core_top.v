@@ -5,12 +5,18 @@ module core_top (
     input wire clk_i,
     input wire rst_i,
 
+    //interrupt lines (level)
+    input wire irq_timer_i,
+    input wire irq_software_i,
+    input wire irq_external_i,
+
     input wire [`DATA_WIDTH-1:0] instr_rdata_i,
 
     output reg instr_ce_o,
     output reg [`ADDR_WIDTH-1:0] instr_addr_o,
 
     input wire [`DATA_WIDTH-1:0] data_rdata_i,
+    input wire data_err_i,
 
     output wire data_req_o,
     output wire data_we_o,
@@ -85,6 +91,7 @@ module core_top (
     wire exe_jump_en_o;
     wire [`ADDR_WIDTH-1:0] exe_jump_addr_o;
 
+    wire mem_mem_req_o;
     wire mem_mem_we_o;
     wire [`ADDR_WIDTH-1:0] mem_mem_addr_o;
     wire [`DATA_WIDTH-1:0] mem_mem_data_o;
@@ -139,15 +146,58 @@ module core_top (
     wire [`DATA_WIDTH-1:0] mem_wb_csr_wdata_o;
 
     //csr MEM->EXE forwarding (WB->EXE is bypassed inside csr.v)
-    //writable list must match wr_ok in csr.v (read-only / counter csr never forwarded)
+    //csr_legalize is shared with csr.v: read-only csr (mip, counters..) never forwarded,
+    //and fixed bits (mstatus.MPP, mepc[1:0]..) are already applied to the forwarded value
     wire exe_mem_csr_writable;
-    assign exe_mem_csr_writable = (exe_mem_csr_waddr_o == `CSR_MSTATUS_ADDR) || (exe_mem_csr_waddr_o == `CSR_MIE_ADDR) ||
-                                  (exe_mem_csr_waddr_o == `CSR_MTVEC_ADDR) || (exe_mem_csr_waddr_o == `CSR_MSCRATCH_ADDR) ||
-                                  (exe_mem_csr_waddr_o == `CSR_MEPC_ADDR) || (exe_mem_csr_waddr_o == `CSR_MCAUSE_ADDR) ||
-                                  (exe_mem_csr_waddr_o == `CSR_MTVAL_ADDR) || (exe_mem_csr_waddr_o == `CSR_MIP_ADDR);
+    wire [`DATA_WIDTH-1:0] exe_mem_csr_wdata_legal;
+    csr_legalize csr_legalize_mem0(
+        .addr_i(exe_mem_csr_waddr_o),
+        .wdata_i(exe_mem_csr_wdata_o),
+        .exists_o(),
+        .writable_o(exe_mem_csr_writable),
+        .wdata_o(exe_mem_csr_wdata_legal)
+    );
 
     wire [`DATA_WIDTH-1:0] csr_rdata_fwd;
-    assign csr_rdata_fwd = ((exe_mem_csr_we_o == `WRITE_EN) && (exe_mem_csr_writable == 1'b1) && (exe_mem_csr_waddr_o == exe_csr_raddr_o)) ? exe_mem_csr_wdata_o : csr_rdata_o;
+    assign csr_rdata_fwd = ((exe_mem_csr_we_o == `WRITE_EN) && (exe_mem_csr_writable == 1'b1) && (exe_mem_csr_waddr_o == exe_csr_raddr_o)) ? exe_mem_csr_wdata_legal : csr_rdata_o;
+
+    //trap info: id -> id_exe_reg -> exe -> exe_mem_reg -> mem
+    wire [`DATA_WIDTH-1:0] id_exception_o;
+    wire [`DATA_WIDTH-1:0] id_exception_val_o;
+    wire [`DATA_WIDTH-1:0] id_exe_exception_o;
+    wire [`DATA_WIDTH-1:0] id_exe_exception_val_o;
+    wire [`ADDR_WIDTH-1:0] exe_inst_addr_o;
+    wire [`DATA_WIDTH-1:0] exe_exception_o;
+    wire [`DATA_WIDTH-1:0] exe_exception_val_o;
+    wire [`ADDR_WIDTH-1:0] exe_mem_inst_addr_o;
+    wire [`DATA_WIDTH-1:0] exe_mem_exception_o;
+    wire [`DATA_WIDTH-1:0] exe_mem_exception_val_o;
+
+    //mem to interrupt_ctrl
+    wire [`ADDR_WIDTH-1:0] mem_inst_addr_o;
+    wire [`DATA_WIDTH-1:0] mem_exception_o;
+    wire [`DATA_WIDTH-1:0] mem_exception_val_o;
+    wire mem_inst_valid_o;
+
+    //csr to interrupt_ctrl
+    wire csr_mstatus_mie_o;
+    wire csr_irq_external_pending_o;
+    wire csr_irq_software_pending_o;
+    wire csr_irq_timer_pending_o;
+    wire [`DATA_WIDTH-1:0] csr_mtvec_o;
+    wire [`ADDR_WIDTH-1:0] csr_mepc_o;
+
+    //interrupt_ctrl to csr
+    wire int_trap_enter_o;
+    wire int_trap_return_o;
+    wire [`ADDR_WIDTH-1:0] int_epc_o;
+    wire int_interrupt_type_o;
+    wire [3:0] int_cause_o;
+    wire [`DATA_WIDTH-1:0] int_mtval_o;
+
+    //interrupt_ctrl to pipe_ctrl
+    wire int_flush_o;
+    wire [`ADDR_WIDTH-1:0] int_new_pc_o;
 
     //inst valid (instret): IF valid = cpu_ce, bubble/flush clear it, stall holds it
     wire if_id_inst_valid_o;
@@ -163,10 +213,12 @@ module core_top (
 
     assign instr_ce_o = cpu_ce_wire;
     assign instr_addr_o = cpu_pc_wire;
-    assign data_req_o = 1'b1;
+    //no request for a killed inst: reading a device may have side effects
+    assign data_req_o = (mem_mem_req_o == 1'b1) && (int_trap_enter_o == 1'b0);
     assign data_be_o = 4'hF;
     assign rom_inst_wire = instr_rdata_i;
-    assign data_we_o = mem_mem_we_o; 
+    //a store in MEM hit by a trap must not write (after an interrupt it runs again)
+    assign data_we_o = (mem_mem_we_o == `WRITE_EN) && (int_trap_enter_o == 1'b0);
     assign data_addr_o = mem_mem_addr_o;   
     assign data_wdata_o = mem_mem_data_o;
     assign ram_data_o = data_rdata_i;
@@ -193,6 +245,8 @@ module core_top (
         .stall_exe_i(exe_stall_o),
         .jump_en_i(exe_jump_en_o),
         .jump_addr_i(exe_jump_addr_o),
+        .trap_flush_i(int_flush_o),
+        .trap_new_pc_i(int_new_pc_o),
         .stall_o(ctrl_stall_o),
         .flush_jump_o(ctrl_flush_jump_o),
         .new_pc_o(ctrl_new_pc_o)
@@ -260,6 +314,9 @@ module core_top (
         .csr_we_o(id_csr_we_o),
         .csr_addr_o(id_csr_addr_o),
 
+        .exception_o(id_exception_o),
+        .exception_val_o(id_exception_val_o),
+
         .stall_o(id_stall_o)
     );
 
@@ -306,6 +363,9 @@ module core_top (
         .csr_we_i(id_csr_we_o),
         .csr_addr_i(id_csr_addr_o),
 
+        .exception_i(id_exception_o),
+        .exception_val_i(id_exception_val_o),
+
         .inst_valid_i(if_id_inst_valid_o),
 
         //to exe
@@ -318,6 +378,9 @@ module core_top (
 
         .csr_we_o(id_exe_csr_we_o),
         .csr_addr_o(id_exe_csr_addr_o),
+
+        .exception_o(id_exe_exception_o),
+        .exception_val_o(id_exe_exception_val_o),
 
         .inst_valid_o(id_exe_inst_valid_o)
     );
@@ -336,6 +399,9 @@ module core_top (
 
         .csr_we_i(id_exe_csr_we_o),
         .csr_addr_i(id_exe_csr_addr_o),
+
+        .exception_i(id_exe_exception_o),
+        .exception_val_i(id_exe_exception_val_o),
 
         //from csr (after MEM->EXE forwarding)
         .csr_rdata_i(csr_rdata_fwd),
@@ -357,6 +423,11 @@ module core_top (
         .csr_we_o(exe_csr_we_o),
         .csr_waddr_o(exe_csr_waddr_o),
         .csr_wdata_o(exe_csr_wdata_o),
+
+        //to exe_mem_reg (trap info)
+        .inst_addr_o(exe_inst_addr_o),
+        .exception_o(exe_exception_o),
+        .exception_val_o(exe_exception_val_o),
 
         .jump_addr_o(exe_jump_addr_o),
         .jump_en_o(exe_jump_en_o),
@@ -381,10 +452,17 @@ module core_top (
         .csr_waddr_i(exe_csr_waddr_o),
         .csr_wdata_i(exe_csr_wdata_o),
 
+        .inst_addr_i(exe_inst_addr_o),
+        .exception_i(exe_exception_o),
+        .exception_val_i(exe_exception_val_o),
+
         .inst_valid_i(id_exe_inst_valid_o),
 
         //from pipe_ctrl
         .stall_i(ctrl_stall_o),
+
+        //from interrupt_ctrl
+        .flush_i(int_flush_o),
 
         //to mem
         .reg_we_o(exe_mem_reg_we_o),
@@ -399,6 +477,10 @@ module core_top (
         .csr_we_o(exe_mem_csr_we_o),
         .csr_waddr_o(exe_mem_csr_waddr_o),
         .csr_wdata_o(exe_mem_csr_wdata_o),
+
+        .inst_addr_o(exe_mem_inst_addr_o),
+        .exception_o(exe_mem_exception_o),
+        .exception_val_o(exe_mem_exception_val_o),
 
         .inst_valid_o(exe_mem_inst_valid_o)
     );
@@ -420,8 +502,14 @@ module core_top (
         .csr_waddr_i(exe_mem_csr_waddr_o),
         .csr_wdata_i(exe_mem_csr_wdata_o),
 
+        .inst_addr_i(exe_mem_inst_addr_o),
+        .exception_i(exe_mem_exception_o),
+        .exception_val_i(exe_mem_exception_val_o),
+        .inst_valid_i(exe_mem_inst_valid_o),
+
         //from ram
         .ram_data_i(ram_data_o),
+        .ram_err_i(data_err_i),
 
         //to mem_wb_reg
         .reg_we_o(mem_reg_we_o),
@@ -433,9 +521,16 @@ module core_top (
         .csr_wdata_o(mem_csr_wdata_o),
 
         //to ram
+        .mem_req_o(mem_mem_req_o),
         .mem_we_o(mem_mem_we_o),
         .mem_addr_o(mem_mem_addr_o),
-        .mem_data_o(mem_mem_data_o)
+        .mem_data_o(mem_mem_data_o),
+
+        //to interrupt_ctrl
+        .inst_addr_o(mem_inst_addr_o),
+        .exception_o(mem_exception_o),
+        .exception_val_o(mem_exception_val_o),
+        .inst_valid_o(mem_inst_valid_o)
     );
 
     mem_wb_reg mem_wb_reg0(
@@ -455,6 +550,9 @@ module core_top (
 
         //from pipe_ctrl
         .stall_i(ctrl_stall_o),
+
+        //from interrupt_ctrl
+        .flush_i(int_trap_enter_o),
 
         //to regfile (wb)
         .reg_we_o(mem_wb_reg_we_o),
@@ -486,7 +584,57 @@ module core_top (
         .wdata_i(mem_wb_csr_wdata_o),
 
         //instret (valid inst leaving wb)
-        .instret_incr_i(wb_retire)
+        .instret_incr_i(wb_retire),
+
+        //interrupt lines
+        .irq_timer_i(irq_timer_i),
+        .irq_software_i(irq_software_i),
+        .irq_external_i(irq_external_i),
+
+        //from interrupt_ctrl
+        .trap_enter_i(int_trap_enter_o),
+        .trap_return_i(int_trap_return_o),
+        .epc_i(int_epc_o),
+        .interrupt_type_i(int_interrupt_type_o),
+        .cause_i(int_cause_o),
+        .mtval_i(int_mtval_o),
+
+        //to interrupt_ctrl
+        .mstatus_mie_o(csr_mstatus_mie_o),
+        .irq_external_pending_o(csr_irq_external_pending_o),
+        .irq_software_pending_o(csr_irq_software_pending_o),
+        .irq_timer_pending_o(csr_irq_timer_pending_o),
+        .mtvec_o(csr_mtvec_o),
+        .mepc_o(csr_mepc_o)
+    );
+
+    //interrupt_ctrl
+    interrupt_ctrl interrupt_ctrl0(
+        //from mem
+        .inst_valid_i(mem_inst_valid_o),
+        .inst_addr_i(mem_inst_addr_o),
+        .exception_i(mem_exception_o),
+        .exception_val_i(mem_exception_val_o),
+
+        //from csr
+        .mstatus_mie_i(csr_mstatus_mie_o),
+        .irq_external_pending_i(csr_irq_external_pending_o),
+        .irq_software_pending_i(csr_irq_software_pending_o),
+        .irq_timer_pending_i(csr_irq_timer_pending_o),
+        .mtvec_i(csr_mtvec_o),
+        .mepc_i(csr_mepc_o),
+
+        //to csr
+        .trap_enter_o(int_trap_enter_o),
+        .trap_return_o(int_trap_return_o),
+        .epc_o(int_epc_o),
+        .interrupt_type_o(int_interrupt_type_o),
+        .cause_o(int_cause_o),
+        .mtval_o(int_mtval_o),
+
+        //to pipe_ctrl
+        .flush_o(int_flush_o),
+        .new_pc_o(int_new_pc_o)
     );
 
 endmodule

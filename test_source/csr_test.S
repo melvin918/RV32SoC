@@ -10,6 +10,7 @@
 #   case 14-16 : (d) write to read-only marchid then read right after -> 22
 #   case 17-18 :     rd of csr inst forwarded to next inst / load-use stall on rs1
 #   case 19-23 :     minstret counts retired insts only (no bubble / flushed inst), mcycle > minstret
+#   case 24-27 :     fixed bits of mstatus / mepc, mip read-only and driven by CLINT
 
 #define NOP3  nop; nop; nop
 #define CHECK(n, reg, val)  li gp, n; li t6, val; bne reg, t6, fail
@@ -71,25 +72,25 @@ _start:
 
     # ---------------- (b) read only forms ----------------
     # 7: CSRRS/CSRRC with rs1 = x0 : rd = csr, csr unchanged
-    li    t0, 0x5A5A
+    li    t0, 0x5A58
     csrrw x0, mtvec, t0
     NOP3
     csrrs a0, mtvec, x0
     csrrc a1, mtvec, x0
     NOP3
     csrrs a2, mtvec, x0
-    CHECK(7, a0, 0x5A5A)
-    CHECK(7, a1, 0x5A5A)
-    CHECK(7, a2, 0x5A5A)
+    CHECK(7, a0, 0x5A58)
+    CHECK(7, a1, 0x5A58)
+    CHECK(7, a2, 0x5A58)
 
     # 8: CSRRSI/CSRRCI with uimm = 0 : rd = csr, csr unchanged
     csrrsi a0, mtvec, 0
     csrrci a1, mtvec, 0
     NOP3
     csrrs a2, mtvec, x0
-    CHECK(8, a0, 0x5A5A)
-    CHECK(8, a1, 0x5A5A)
-    CHECK(8, a2, 0x5A5A)
+    CHECK(8, a0, 0x5A58)
+    CHECK(8, a1, 0x5A58)
+    CHECK(8, a2, 0x5A58)
 
     # ---------------- (c) csr data hazards ----------------
     # 9: MEM->EXE : write then read, back-to-back
@@ -126,20 +127,26 @@ _start:
     li    t0, 0x77
     csrrw x0, mscratch, t0
     csrrs a0, mtvec, x0
-    CHECK(13, a0, 0x5A5A)
+    CHECK(13, a0, 0x5A58)
 
     # ---------------- (d) read-only csr ----------------
-    # 14: write marchid, read back-to-back (MEM stage) -> still 22
+    # writing a read-only csr is an illegal inst: the handler counts and skips it
+    la    t0, skip_inst
+    csrrw x0, mtvec, t0
+    li    t4, 0
+
+    # 14: write marchid, read back-to-back -> still 22
     li    t0, 0x99
     csrrw x0, marchid, t0
     csrrs a0, marchid, x0
     CHECK(14, a0, 22)
 
-    # 15: write marchid, read with 1 gap (WB stage) -> still 22
+    # 15: write marchid, read with 1 gap -> still 22, 2 traps so far
     csrrw x0, marchid, t0
     nop
     csrrs a0, marchid, x0
     CHECK(15, a0, 22)
+    CHECK(15, t4, 2)
 
     # 16: immediate form on read-only misa (RV32IM -> 0x40001100)
     csrrwi a0, misa, 0x1F
@@ -247,9 +254,71 @@ _start:
     beq   a0, x0, fail
     bgeu  a0, a1, fail
 
+    # ---------------- fixed bits / read-only mip ----------------
+    # 24: mstatus : MPP always 11, only MIE / MPIE writable (MEM fwd, WB bypass, stored)
+    li    t0, -1
+    csrrw x0, mstatus, t0
+    csrrs a0, mstatus, x0
+    csrrs a1, mstatus, x0
+    NOP3
+    csrrw a2, mstatus, x0
+    csrrs a3, mstatus, x0
+    CHECK(24, a0, 0x1888)
+    CHECK(24, a1, 0x1888)
+    CHECK(24, a2, 0x1888)
+    CHECK(24, a3, 0x1800)
+
+    # 25: mepc : always 4-byte aligned
+    li    t0, 0x12345677
+    csrrw x0, mepc, t0
+    csrrs a0, mepc, x0
+    csrrs a1, mepc, x0
+    NOP3
+    csrrs a2, mepc, x0
+    CHECK(25, a0, 0x12345674)
+    CHECK(25, a1, 0x12345674)
+    CHECK(25, a2, 0x12345674)
+
+    # 26: mip : software write ignored
+    li    t0, -1
+    csrrw x0, mip, t0
+    csrrs a0, mip, x0
+    csrrs a1, mip, x0
+    NOP3
+    csrrs a2, mip, x0
+    CHECK(26, a0, 0)
+    CHECK(26, a1, 0)
+    CHECK(26, a2, 0)
+
+    # 27: mip follows the CLINT lines (mie = 0, so no interrupt can be taken)
+    li    t1, 0x02000000            # msip
+    li    t2, 0x02004000            # mtimecmp
+    li    t0, 1
+    sw    t0, 0(t1)
+    NOP3
+    csrrs a0, mip, x0               # MSIP
+    sw    t0, 0(t2)                 # mtimecmp = 1, already in the past
+    NOP3
+    csrrs a1, mip, x0               # MSIP + MTIP
+    sw    x0, 0(t1)
+    sw    x0, 0(t2)
+    NOP3
+    csrrs a2, mip, x0
+    CHECK(27, a0, 0x008)
+    CHECK(27, a1, 0x088)
+    CHECK(27, a2, 0)
+
 pass:
     li   x27, 1
 fail:
     li   x26, 1
 end:
     j end
+
+    .align 2
+skip_inst:
+    csrrs t5, mepc, x0
+    addi  t5, t5, 4
+    csrrw x0, mepc, t5
+    addi  t4, t4, 1
+    mret

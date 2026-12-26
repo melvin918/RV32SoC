@@ -11,7 +11,28 @@ module csr (
     input logic [`CSR_ADDR_WIDTH-1:0] waddr_i,
     input logic [`DATA_WIDTH-1:0] wdata_i,
 
-    input logic instret_incr_i
+    input logic instret_incr_i,
+
+    // interrupt lines (level) from CLINT / PLIC
+    input logic irq_timer_i,
+    input logic irq_software_i,
+    input logic irq_external_i,
+
+    // from interrupt_ctrl : one-cycle commands
+    input logic trap_enter_i,                  
+    input logic trap_return_i,                  
+    input logic [`ADDR_WIDTH-1:0] epc_i,
+    input logic interrupt_type_i,                // 1 = interrupt, 0 = exception
+    input logic [3:0] cause_i,
+    input logic [`DATA_WIDTH-1:0] mtval_i,
+
+    // to interrupt_ctrl : values after the CSR write that is in WB now
+    output logic mstatus_mie_o,
+    output logic irq_external_pending_o,         // mip & mie, per source
+    output logic irq_software_pending_o,
+    output logic irq_timer_pending_o,
+    output logic [`DATA_WIDTH-1:0] mtvec_o,
+    output logic [`ADDR_WIDTH-1:0] mepc_o
 
 );
 
@@ -46,121 +67,180 @@ module csr (
         end
     end
 
-    logic [`DATA_WIDTH-1:0] mstatus;
+    logic mstatus_mie;
+    logic mstatus_mpie;
     logic [`DATA_WIDTH-1:0] mie;
     logic [`DATA_WIDTH-1:0] mtvec;
     logic [`DATA_WIDTH-1:0] mscratch;
     logic [`DATA_WIDTH-1:0] mepc;
-    logic [`DATA_WIDTH-1:0] mcause;
+    logic mcause_interrupt_type;                 // bit 31
+    logic [26:0] mcause_cause_rem;               // bit 30:4
+    logic [3:0] mcause_cause;                    // bit 3:0
     logic [`DATA_WIDTH-1:0] mtval;
+
+    logic writable;
+    logic wr_ok;
+    logic [`DATA_WIDTH-1:0] wdata_legal;
+
+    csr_legalize csr_legalize0 (
+        .addr_i (waddr_i),
+        .wdata_i (wdata_i),
+        .exists_o (),
+        .writable_o (writable),
+        .wdata_o (wdata_legal)
+    );
+
+    assign wr_ok = we_i && writable;
+
+    // The inst in WB is older than in EXE / MEM, so csr reads and trap
+    // decisions must already see its write (WB bypass)
+    logic [`DATA_WIDTH-1:0] mstatus_cur;
+    logic [`DATA_WIDTH-1:0] mie_cur;
+    logic [`DATA_WIDTH-1:0] mtvec_cur;
+    logic [`DATA_WIDTH-1:0] mscratch_cur;
+    logic [`DATA_WIDTH-1:0] mepc_cur;
+    logic [`DATA_WIDTH-1:0] mcause_cur;
+    logic [`DATA_WIDTH-1:0] mtval_cur;
     logic [`DATA_WIDTH-1:0] mip;
 
-    logic wr_ok;
-
     always_comb begin
-        case (waddr_i)
-            `CSR_MSTATUS_ADDR, `CSR_MIE_ADDR:
-                wr_ok = we_i;
-            `CSR_MTVEC_ADDR: 
-                wr_ok = we_i;
-            `CSR_MSCRATCH_ADDR:
-                wr_ok = we_i;
-            `CSR_MEPC_ADDR: 
-                wr_ok = we_i;
-            `CSR_MCAUSE_ADDR:
-                wr_ok = we_i;
-            `CSR_MTVAL_ADDR: 
-                wr_ok = we_i;
-            `CSR_MIP_ADDR:
-                wr_ok = we_i;
+        mstatus_cur = {19'b0, 2'b11, 3'b0, mstatus_mpie, 3'b0, mstatus_mie, 3'b0};
+        mie_cur = mie;
+        mtvec_cur = mtvec;
+        mscratch_cur = mscratch;
+        mepc_cur = mepc;
+        mcause_cur = {mcause_interrupt_type, mcause_cause_rem, mcause_cause};
+        mtval_cur = mtval;
 
-            default:
-                wr_ok = 1'b0;        
+        if (wr_ok) begin
+            case (waddr_i)
+                `CSR_MSTATUS_ADDR:
+                    mstatus_cur = wdata_legal;
+                `CSR_MIE_ADDR:
+                    mie_cur = wdata_legal;
+                `CSR_MTVEC_ADDR:
+                    mtvec_cur = wdata_legal;
+                `CSR_MSCRATCH_ADDR:
+                    mscratch_cur = wdata_legal;
+                `CSR_MEPC_ADDR:
+                    mepc_cur = wdata_legal;
+                `CSR_MCAUSE_ADDR:
+                    mcause_cur = wdata_legal;
+                `CSR_MTVAL_ADDR:
+                    mtval_cur = wdata_legal;
+                default: begin
+                end
+            endcase
+        end
+    end
 
-        endcase
+    // mip only mirrors the interrupt lines (read-only for software)
+    assign mip = {20'b0, irq_external_i, 3'b0, irq_timer_i, 3'b0, irq_software_i, 3'b0};
+
+    // applied on top of the *_cur values.
+    always_ff @(posedge clk_i) begin
+        if (rst_i == 1'b1) begin
+            mstatus_mie <= 1'b0;
+            mstatus_mpie <= 1'b0;
+        end
+        else if (trap_enter_i) begin
+            mstatus_mie <= 1'b0;
+            mstatus_mpie <= mstatus_cur[3];
+        end
+        else if (trap_return_i) begin
+            mstatus_mie <= mstatus_cur[7];
+            mstatus_mpie <= 1'b1;
+        end
+        else begin
+            mstatus_mie <= mstatus_cur[3];
+            mstatus_mpie <= mstatus_cur[7];
+        end
     end
 
     always_ff @(posedge clk_i) begin
         if (rst_i == 1'b1) begin
-            mstatus <= `ZERO;
-            mie <= `ZERO;
-            mtvec <= `ZERO;
-            mscratch <= `ZERO;
             mepc <= `ZERO;
-            mcause <= `ZERO;
+            mcause_interrupt_type <= 1'b0;
+            mcause_cause_rem <= '0;
+            mcause_cause <= '0;
             mtval <= `ZERO;
-            mip <= `ZERO;
         end
-        else if (wr_ok) begin
-            case (waddr_i)
-                `CSR_MSTATUS_ADDR:
-                    mstatus <= wdata_i;
-                `CSR_MIE_ADDR:
-                    mie <= wdata_i;
-                `CSR_MTVEC_ADDR:
-                    mtvec <= wdata_i;
-                `CSR_MSCRATCH_ADDR:
-                    mscratch <= wdata_i;
-                `CSR_MEPC_ADDR:
-                    mepc <= wdata_i;
-                `CSR_MCAUSE_ADDR:
-                    mcause <= wdata_i;
-                `CSR_MTVAL_ADDR:
-                    mtval <= wdata_i;
-                `CSR_MIP_ADDR:
-                    mip <= wdata_i;
-                default: begin
-                end 
-            endcase
+        else if (trap_enter_i) begin
+            mepc <= {epc_i[31:2], 2'b00};
+            mcause_interrupt_type <= interrupt_type_i;
+            mcause_cause_rem <= '0;
+            mcause_cause <= cause_i;
+            mtval <= mtval_i;
+        end
+        else begin
+            mepc <= mepc_cur;
+            {mcause_interrupt_type, mcause_cause_rem, mcause_cause} <= mcause_cur;
+            mtval <= mtval_cur;
         end
     end
 
-    always_comb begin
-        if ((wr_ok == 1'b1) && (waddr_i == raddr_i))
-            rdata_o = wdata_i;                       
-        else begin
-            case (raddr_i)
-                `CSR_MVENDORID_ADDR: 
-                    rdata_o = MVENDORID;
-                `CSR_MARCHID_ADDR:
-                    rdata_o = MARCHID;
-                `CSR_MIMPID_ADDR:
-                    rdata_o = MIMPID;
-                `CSR_MHARTID_ADDR:
-                    rdata_o = MHARTID;
-                `CSR_MISA_ADDR:
-                    rdata_o = misa;
-
-                `CSR_MCYCLE_ADDR, `CSR_CYCLE_ADDR:
-                    rdata_o = mcycle[31:0];
-                `CSR_MCYCLEH_ADDR, `CSR_CYCLEH_ADDR:
-                    rdata_o = mcycle[63:32];
-                `CSR_MINSTRET_ADDR:
-                    rdata_o = minstret[31:0];
-                `CSR_MINSTRETH_ADDR:
-                    rdata_o = minstret[63:32];
-
-                `CSR_MSTATUS_ADDR:   
-                    rdata_o = mstatus;
-                `CSR_MIE_ADDR:       
-                    rdata_o = mie;
-                `CSR_MTVEC_ADDR:     
-                    rdata_o = mtvec;
-                `CSR_MSCRATCH_ADDR:  
-                    rdata_o = mscratch;
-                `CSR_MEPC_ADDR:      
-                    rdata_o = mepc;
-                `CSR_MCAUSE_ADDR:    
-                   rdata_o = mcause;
-                `CSR_MTVAL_ADDR:     
-                    rdata_o = mtval;
-                `CSR_MIP_ADDR:       
-                    rdata_o = mip;
-
-                default:             
-                    rdata_o = `ZERO;
-            endcase
+    always_ff @(posedge clk_i) begin
+        if (rst_i == 1'b1) begin
+            mie <= `ZERO;
+            mtvec <= `ZERO;
+            mscratch <= `ZERO;
         end
+        else begin
+            mie <= mie_cur;
+            mtvec <= mtvec_cur;
+            mscratch <= mscratch_cur;
+        end
+    end
+
+    assign mstatus_mie_o = mstatus_cur[3];
+    assign irq_external_pending_o = mip[11] & mie_cur[11];
+    assign irq_timer_pending_o = mip[7] & mie_cur[7];
+    assign irq_software_pending_o = mip[3] & mie_cur[3];
+    assign mtvec_o = mtvec_cur;
+    assign mepc_o = mepc_cur;
+
+    always_comb begin
+        case (raddr_i)
+            `CSR_MVENDORID_ADDR: 
+                rdata_o = MVENDORID;
+            `CSR_MARCHID_ADDR:
+                rdata_o = MARCHID;
+            `CSR_MIMPID_ADDR:
+                rdata_o = MIMPID;
+            `CSR_MHARTID_ADDR:
+                rdata_o = MHARTID;
+            `CSR_MISA_ADDR:
+                rdata_o = misa;
+
+            `CSR_MCYCLE_ADDR, `CSR_CYCLE_ADDR:
+                rdata_o = mcycle[31:0];
+            `CSR_MCYCLEH_ADDR, `CSR_CYCLEH_ADDR:
+                rdata_o = mcycle[63:32];
+            `CSR_MINSTRET_ADDR:
+                rdata_o = minstret[31:0];
+            `CSR_MINSTRETH_ADDR:
+                rdata_o = minstret[63:32];
+
+            `CSR_MSTATUS_ADDR:   
+                rdata_o = mstatus_cur;
+            `CSR_MIE_ADDR:       
+                rdata_o = mie_cur;
+            `CSR_MTVEC_ADDR:     
+                rdata_o = mtvec_cur;
+            `CSR_MSCRATCH_ADDR:  
+                rdata_o = mscratch_cur;
+            `CSR_MEPC_ADDR:      
+                rdata_o = mepc_cur;
+            `CSR_MCAUSE_ADDR:    
+               rdata_o = mcause_cur;
+            `CSR_MTVAL_ADDR:     
+                rdata_o = mtval_cur;
+            `CSR_MIP_ADDR:       
+                rdata_o = mip;
+
+            default:             
+                rdata_o = `ZERO;
+        endcase
     end
 
 endmodule

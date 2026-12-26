@@ -14,6 +14,10 @@ module pipe_ctrl (
     input wire jump_en_i,   // flush if Jump
     input wire [`ADDR_WIDTH-1:0] jump_addr_i,   // flush if Jump
 
+    //from interrupt_ctrl (inst in MEM, older than EXE / ID: wins over jump and stall)
+    input wire trap_flush_i,
+    input wire [`ADDR_WIDTH-1:0] trap_new_pc_i,
+
     /* ---signals to other stages of the pipeline  ----*/
     output reg [5:0] stall_o, // 5 bits each represent pc, IF_ID, ID_EXE, EXE_MEM, MEM_WB
     output reg flush_jump_o,
@@ -23,6 +27,10 @@ module pipe_ctrl (
 
     always @(*) begin
         if (rst_i == 1'b1)
+            stall_o = 6'b000000;
+
+        // trap / mret : the stalled inst is flushed anyway
+        else if (trap_flush_i == 1'b1)
             stall_o = 6'b000000;
 
         // stall pc, IF_ID, ID_EXE,
@@ -41,6 +49,10 @@ module pipe_ctrl (
         if (rst_i == 1'b1) begin
             flush_jump_o = 1'b0;
             new_pc_o = `ZERO;
+        end
+        else if (trap_flush_i == 1'b1) begin
+            flush_jump_o = 1'b1;
+            new_pc_o = trap_new_pc_i;
         end
         else if (jump_en_i == 1'b1) begin
             flush_jump_o = 1'b1;

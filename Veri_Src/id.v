@@ -42,6 +42,9 @@ module id(
     output reg csr_we_o,
     output reg [`CSR_ADDR_WIDTH-1:0] csr_addr_o,
 
+    output reg [`DATA_WIDTH-1:0] exception_o,       //one bit per event, see `EXC_*
+    output reg [`DATA_WIDTH-1:0] exception_val_o,   //goes to mtval
+
     output reg stall_o
 
 );
@@ -113,6 +116,75 @@ module id(
     wire is_csrrw = (opcode == `INST_TYPE_SYSTEM) && (funct3 == `INST_CSRRW);
     wire is_csrrs = (opcode == `INST_TYPE_SYSTEM) && (funct3 == `INST_CSRRS);
     wire is_csrrc = (opcode == `INST_TYPE_SYSTEM) && (funct3 == `INST_CSRRC);
+
+    //system type (ecall / mret : rs1 and rd must be 0, no register or csr access)
+    wire is_priv = (opcode == `INST_TYPE_SYSTEM) && (funct3 == `INST_CSR_PRIV) && (rs1 == 5'd0) && (rd == 5'd0);
+    wire except_ecall = (is_priv == 1'b1) && (inst_i[31:20] == `FUNCT12_ECALL);
+    wire except_mret = (is_priv == 1'b1) && (inst_i[31:20] == `FUNCT12_MRET);
+
+    wire except_ebreak = (is_priv == 1'b1) && (inst_i[31:20] == `FUNCT12_EBREAK);
+    wire is_wfi = (is_priv == 1'b1) && (inst_i[31:20] == `FUNCT12_WFI);
+
+    //csr access check : csr must exist, and addr[11:10] = 11 is read-only
+    //CSRRS / CSRRC (and I forms) with rs1 = 0 do not write
+    wire csr_exists;
+    wire csr_write = (funct3[1:0] == 2'b01) || (rs1 != 5'd0);
+    wire csr_legal = (csr_exists == 1'b1) && !((csr_write == 1'b1) && (inst_i[31:30] == 2'b11));
+    csr_legalize csr_legalize_id0(
+        .addr_i(inst_i[31:20]),
+        .wdata_i(`ZERO),
+        .exists_o(csr_exists),
+        .writable_o(),
+        .wdata_o()
+    );
+
+    //pc outside RAM : the fetched word is meaningless
+    wire except_inst_fault = (inst_addr_i >= `MEM_SIZE);
+
+    //legal encoding or not (RV32IM + Zicsr)
+    wire [6:0] funct7 = inst_i[31:25];
+    reg inst_legal;
+    always @(*) begin
+        case (opcode)
+            `INST_I_TYPE: begin
+                case (funct3)
+                    `INST_SLLI:
+                        inst_legal = (funct7 == 7'b0000000);
+                    `INST_SRLI_SRAI:
+                        inst_legal = (funct7 == `INST_SRLI) || (funct7 == `INST_SRAI);
+                    default:
+                        inst_legal = 1'b1;
+                endcase
+            end
+            `INST_R_M_TYPE:
+                inst_legal = (funct7 == 7'b0000000) || (funct7 == 7'b0000001) ||
+                             ((funct7 == 7'b0100000) && ((funct3 == `INST_ADD_SUB) || (funct3 == `INST_SRL_SRA)));
+            `INST_L_TYPE:
+                inst_legal = (funct3 == `INST_LB) || (funct3 == `INST_LH) || (funct3 == `INST_LW) || (funct3 == `INST_LBU) || (funct3 == `INST_LHU);
+            `INST_S_TYPE:
+                inst_legal = (funct3 == `INST_SB) || (funct3 == `INST_SH) || (funct3 == `INST_SW);
+            `INST_B_TYPE:
+                inst_legal = (funct3 != 3'b010) && (funct3 != 3'b011);
+            `INST_J_TYPE_JALR:
+                inst_legal = (funct3 == 3'b000);
+            `INST_J_TYPE_JAL, `INST_U_TYPE_LUI, `INST_U_TYPE_AUIPC:
+                inst_legal = 1'b1;
+            `INST_TYPE_FENCE:
+                inst_legal = (funct3 == 3'b000);
+            `INST_TYPE_SYSTEM: begin
+                case (funct3)
+                    `INST_CSR_PRIV:
+                        inst_legal = (except_ecall == 1'b1) || (except_mret == 1'b1) || (except_ebreak == 1'b1) || (is_wfi == 1'b1);
+                    3'b100:
+                        inst_legal = 1'b0;
+                    default:
+                        inst_legal = csr_legal;
+                endcase
+            end
+            default:
+                inst_legal = 1'b0;
+        endcase
+    end
 
     //rs used or not (avoid false stall on imm field)
     wire rs1_used = (opcode == `INST_I_TYPE) || (opcode == `INST_R_M_TYPE) || (opcode == `INST_L_TYPE) || (opcode == `INST_S_TYPE) || (opcode == `INST_B_TYPE) || (opcode == `INST_J_TYPE_JALR) || (is_csrrw == 1'b1) || (is_csrrs == 1'b1) || (is_csrrc == 1'b1);
@@ -231,10 +303,12 @@ module id(
             op2_o_final = `ZERO;            
             csr_we_o = `WRITE_DISABLE; 
             csr_addr_o = {`CSR_ADDR_WIDTH{1'b0}};
+            exception_o = `ZERO;
+            exception_val_o = `ZERO;
         end
         else begin
             inst_o = `NOP;
-            inst_addr_o = `ZERO;
+            inst_addr_o = inst_addr_i;   //always pass pc: mepc needs it even for fence / wfi (run as nop)
             reg1_raddr_o = `ZERO_REG;
             reg2_raddr_o = `ZERO_REG;
             reg1_re_o = `READ_DISABLE;
@@ -245,6 +319,8 @@ module id(
             op2_o_final = `ZERO;       
             csr_we_o = `WRITE_DISABLE;
             csr_addr_o = {`CSR_ADDR_WIDTH{1'b0}};
+            exception_o = `ZERO;
+            exception_val_o = `ZERO;
 
             case(opcode)
                 `INST_I_TYPE: begin
@@ -344,6 +420,14 @@ module id(
                             csr_addr_o = inst_i[31:20];
                         end
 
+                        `INST_CSR_PRIV: begin
+                            if ((except_ecall == 1'b1) || (except_mret == 1'b1))
+                                inst_o = inst_i;
+                            exception_o[`EXC_MRET] = except_mret;
+                            exception_o[`EXC_ECALL] = except_ecall;
+                            exception_o[`EXC_EBREAK] = except_ebreak;
+                        end
+
                         default: begin
                         end
                     endcase
@@ -352,6 +436,25 @@ module id(
                 default: begin
                 end
             endcase
+
+            //bad fetch / illegal : send a nop that only carries the exception
+            if ((except_inst_fault == 1'b1) || (inst_legal == 1'b0)) begin
+                inst_o = `NOP;
+                reg1_re_o = `READ_DISABLE;
+                reg2_re_o = `READ_DISABLE;
+                reg_we_o = `WRITE_DISABLE;
+                reg_waddr_o = `ZERO_REG;
+                csr_we_o = `WRITE_DISABLE;
+                exception_o = `ZERO;
+                if (except_inst_fault == 1'b1) begin
+                    exception_o[`EXC_INST_FAULT] = 1'b1;
+                    exception_val_o = inst_addr_i;
+                end
+                else begin
+                    exception_o[`EXC_ILLEGAL] = 1'b1;
+                    exception_val_o = inst_i;
+                end
+            end
         end
     end
 

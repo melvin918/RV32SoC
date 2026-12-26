@@ -8,6 +8,9 @@ module exe_mem_reg (
     //from pipe_ctrl
     input wire [5:0] stall_i,
 
+    //from interrupt_ctrl (trap / mret in MEM: flush the younger inst from EXE)
+    input wire flush_i,
+
     //from exe
     input wire reg_we_i,
     input wire [`RADDR_WIDTH-1:0] reg_waddr_i,
@@ -21,6 +24,10 @@ module exe_mem_reg (
     input wire csr_we_i,
     input wire [`CSR_ADDR_WIDTH-1:0] csr_waddr_i,
     input wire [`DATA_WIDTH-1:0] csr_wdata_i,
+
+    input wire [`ADDR_WIDTH-1:0] inst_addr_i,
+    input wire [`DATA_WIDTH-1:0] exception_i,
+    input wire [`DATA_WIDTH-1:0] exception_val_i,
 
     input wire inst_valid_i,
 
@@ -38,6 +45,10 @@ module exe_mem_reg (
     output reg [`CSR_ADDR_WIDTH-1:0] csr_waddr_o,
     output reg [`DATA_WIDTH-1:0] csr_wdata_o,
 
+    output reg [`ADDR_WIDTH-1:0] inst_addr_o,
+    output reg [`DATA_WIDTH-1:0] exception_o,
+    output reg [`DATA_WIDTH-1:0] exception_val_o,
+
     output reg inst_valid_o
 );
 
@@ -53,6 +64,9 @@ module exe_mem_reg (
             csr_we_o <= `WRITE_DISABLE;
             csr_waddr_o <= {`CSR_ADDR_WIDTH{1'b0}};
             csr_wdata_o <= `ZERO;
+            inst_addr_o <= `ZERO;
+            exception_o <= `ZERO;
+            exception_val_o <= `ZERO;
             inst_valid_o <= 1'b0;
         end
         else if ((stall_i[3] == `STOP) && (stall_i[4] == `STOP)) begin
@@ -66,6 +80,9 @@ module exe_mem_reg (
             csr_we_o <= csr_we_o;
             csr_waddr_o <= csr_waddr_o;
             csr_wdata_o <= csr_wdata_o;
+            inst_addr_o <= inst_addr_o;
+            exception_o <= exception_o;
+            exception_val_o <= exception_val_o;
             inst_valid_o <= inst_valid_o;
         end
         else if ((stall_i[3] == `STOP) && (stall_i[4] == `NOSTOP)) begin
@@ -79,6 +96,25 @@ module exe_mem_reg (
             csr_we_o <= `WRITE_DISABLE;
             csr_waddr_o <= {`CSR_ADDR_WIDTH{1'b0}};
             csr_wdata_o <= `ZERO;
+            inst_addr_o <= `ZERO;
+            exception_o <= `ZERO;
+            exception_val_o <= `ZERO;
+            inst_valid_o <= 1'b0;
+        end
+        else if (flush_i == 1'b1) begin
+            reg_we_o <= `WRITE_DISABLE;
+            reg_waddr_o <= `ZERO_REG;
+            reg_wdata_o <= `ZERO;
+            mem_we_o <= `WRITE_DISABLE;
+            mem_addr_o <= `ZERO;
+            mem_data_o <= `ZERO;
+            mem_op_o <= `MEM_NOP;
+            csr_we_o <= `WRITE_DISABLE;
+            csr_waddr_o <= {`CSR_ADDR_WIDTH{1'b0}};
+            csr_wdata_o <= `ZERO;
+            inst_addr_o <= `ZERO;
+            exception_o <= `ZERO;
+            exception_val_o <= `ZERO;
             inst_valid_o <= 1'b0;
         end
         else begin
@@ -92,6 +128,9 @@ module exe_mem_reg (
             csr_we_o <= csr_we_i;
             csr_waddr_o <= csr_waddr_i;
             csr_wdata_o <= csr_wdata_i;
+            inst_addr_o <= inst_addr_i;
+            exception_o <= exception_i;
+            exception_val_o <= exception_val_i;
             inst_valid_o <= inst_valid_i;
         end
     end

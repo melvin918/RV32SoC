@@ -6,13 +6,18 @@ module soc_top (
   input logic clk_i,
   input logic rst_i,
 
+  // external interrupt sources (level), id 1 ~ 4
+  input logic [4:1] irq_src_i,
+
   output logic halt_o
 
 );
     
-    localparam NrDevices = 3;
+    localparam NrDevices = 4;
     localparam DevConsole = 1;
     localparam DevClint = 2;
+    localparam DevPlic = 3;
+    localparam NrIrqSources = 4;
     localparam NrHosts = 1;
     localparam HostCore = 0;
     localparam DevRam = 0;
@@ -55,10 +60,13 @@ module soc_top (
     assign cfg_device_addr_mask [DevConsole] = ~32'h000F_FFFF;
     assign cfg_device_addr_base [DevClint] = 32'h0200_0000;
     assign cfg_device_addr_mask [DevClint] = ~32'h0000_FFFF;
+    assign cfg_device_addr_base [DevPlic] = 32'h0C00_0000;
+    assign cfg_device_addr_mask [DevPlic] = ~32'h03FF_FFFF;
 
-    // clint interrupt lines (to be connected to core_top in stage 2)
+    // interrupt lines (clint / plic -> core_top -> csr)
     logic timer_irq;
     logic software_irq;
+    logic external_irq;
 
     bus #(
         .NrDevices (NrDevices),
@@ -96,6 +104,10 @@ module soc_top (
         .clk_i (clk_i),
         .rst_i (rst_i),
 
+        .irq_timer_i (timer_irq),
+        .irq_software_i (software_irq),
+        .irq_external_i (external_irq),
+
         .instr_ce_o (instr_ce),
         .instr_addr_o (instr_addr),
         .instr_rdata_i (instr_rdata),
@@ -105,7 +117,8 @@ module soc_top (
         .data_be_o (host_be [HostCore]),
         .data_addr_o (host_addr [HostCore]),
         .data_wdata_o (host_wdata [HostCore]),
-        .data_rdata_i (host_rdata [HostCore])
+        .data_rdata_i (host_rdata [HostCore]),
+        .data_err_i (host_err [HostCore])
     );
 
     dpram #(
@@ -159,6 +172,26 @@ module soc_top (
 
         .timer_irq_o (timer_irq),
         .software_irq_o (software_irq)
+    );
+
+    plic #(
+        .NrSources (NrIrqSources)
+    ) plic0 (
+        .clk_i (clk_i),
+        .rst_i (rst_i),
+
+        .req_i (device_req [DevPlic]),
+        .we_i (device_we [DevPlic]),
+        .be_i (device_be [DevPlic]),
+        .addr_i (device_addr [DevPlic]),
+        .wdata_i (device_wdata [DevPlic]),
+
+        .rvalid_o (device_rvalid [DevPlic]),
+        .rdata_o (device_rdata [DevPlic]),
+        .err_o (device_err [DevPlic]),
+
+        .irq_src_i (irq_src_i),
+        .irq_external_o (external_irq)
     );
 
     assign device_rvalid [DevRam] = device_req [DevRam];
