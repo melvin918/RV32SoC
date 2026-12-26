@@ -11,12 +11,13 @@ SIM=./obj_dir/Vsoc_top
 
 GCC=riscv64-unknown-elf-gcc
 OBJCOPY=riscv64-unknown-elf-objcopy
-CFLAGS="-march=rv32im -mabi=ilp32 -static -nostdlib -nostartfiles \
+CFLAGS="-march=rv32im_zifencei -mabi=ilp32 -static -nostdlib -nostartfiles \
         -Wl,--no-warn-rwx-segments \
         -T $ENV/link.ld -I$ENV -I$RT/isa/macros/scalar"
 
 # tests not supported by this CPU
-SKIP="fence_i ma_data"
+#   ma_data : needs misaligned load / store in hardware, this CPU traps (cause 4 / 6)
+SKIP="ma_data"
 
 if [ ! -x "$SIM" ]; then
     echo "simulator $SIM not found, run 'make build_sim' first"

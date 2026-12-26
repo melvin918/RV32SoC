@@ -30,7 +30,7 @@ TEST_BIN   = $(TEST_DIR)/test.bin
 # ==========================================
 # 執行規則 (Target Rules)
 # ==========================================
-.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer
 
 # 預設輸入 make 時，同時編譯組語與 Verilog 硬體
 all: build_rv build_sim
@@ -58,6 +58,12 @@ wave:
 #    make isa T="add mul"  -> 只跑指定的測試
 isa: build_sim
 	./run_isa.sh $(T)
+
+#    make isa_mi               -> 官方 rv32mi（M-mode trap / CSR）
+#    make isa_mi T="illegal"   -> 只跑指定的測試
+isa_mi: build_sim
+	@mkdir -p log
+	./run_isa_mi.sh $(T)
 
 # 7. console 測試：console MMIO 印字 + halt，並檢查 bus 回應選擇
 #    預期：印出 A、x11 = 12345678、x12 = 12340a78、[HALT]
@@ -161,11 +167,11 @@ plic: build_sim
 #    make crun PROG=boot_test   -> 編譯並模擬其他 C 程式
 #    產物：test_source/<PROG>.elf / .bin / .dump（反組譯）
 PROG      ?= helloworld
-C_ARCH     = -march=rv32im -mabi=ilp32 -nostdlib -nostartfiles
+C_ARCH     = -march=rv32im_zicsr -mabi=ilp32 -nostdlib -nostartfiles
 C_FLAGS    = $(C_ARCH) -ffreestanding -O2 -Wall -Wextra \
              -T $(TEST_DIR)/link.ld -Wl,--no-warn-rwx-segments
 C_RT_SRCS  = $(TEST_DIR)/boot.S $(TEST_DIR)/util.c $(TEST_DIR)/kprintf.c
-C_HDRS     = $(TEST_DIR)/soc_reg.h $(TEST_DIR)/util.h $(TEST_DIR)/kprintf.h $(TEST_DIR)/link.ld
+C_HDRS     = $(TEST_DIR)/soc_reg.h $(TEST_DIR)/util.h $(TEST_DIR)/kprintf.h $(TEST_DIR)/csr.h $(TEST_DIR)/link.ld
 RV_OBJDUMP = riscv64-unknown-elf-objdump
 
 $(TEST_DIR)/%.elf: $(TEST_DIR)/%.c $(C_RT_SRCS) $(C_HDRS)
@@ -185,6 +191,12 @@ crun: build_sim $(TEST_DIR)/$(PROG).bin
 
 hello:
 	$(MAKE) crun PROG=helloworld
+
+# 13. C 語言計時器中斷示範 timer_demo.c
+#    預期：5 行 [tick N]，最後印出 PASS
+timer:
+	$(MAKE) crun PROG=timer_demo
+	@grep -q "^PASS" log/console.log
 
 # 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
 clean:

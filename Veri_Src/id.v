@@ -170,7 +170,7 @@ module id(
             `INST_J_TYPE_JAL, `INST_U_TYPE_LUI, `INST_U_TYPE_AUIPC:
                 inst_legal = 1'b1;
             `INST_TYPE_FENCE:
-                inst_legal = (funct3 == 3'b000);
+                inst_legal = (funct3 == `INST_FENCE) || (funct3 == `INST_FENCE_I);
             `INST_TYPE_SYSTEM: begin
                 case (funct3)
                     `INST_CSR_PRIV:
@@ -431,6 +431,13 @@ module id(
                         default: begin
                         end
                     endcase
+                end
+
+                //fence.i : jump to pc + 4, so IF / ID are flushed and fetched again
+                //(older stores are already in MEM, the refetch sees them)
+                `INST_TYPE_FENCE: begin
+                    if (funct3 == `INST_FENCE_I)
+                        inst_o = `JAL_NEXT;
                 end
 
                 default: begin

@@ -15,7 +15,7 @@ module csr_legalize (
             `CSR_MSTATUS_ADDR, `CSR_MISA_ADDR, `CSR_MIE_ADDR, `CSR_MTVEC_ADDR,
             `CSR_MSCRATCH_ADDR, `CSR_MEPC_ADDR, `CSR_MCAUSE_ADDR, `CSR_MTVAL_ADDR, `CSR_MIP_ADDR,
             `CSR_MCYCLE_ADDR, `CSR_MCYCLEH_ADDR, `CSR_CYCLE_ADDR, `CSR_CYCLEH_ADDR,
-            `CSR_MINSTRET_ADDR, `CSR_MINSTRETH_ADDR:
+            `CSR_MINSTRET_ADDR, `CSR_MINSTRETH_ADDR, `CSR_INSTRET_ADDR, `CSR_INSTRETH_ADDR:
                 exists_o = 1'b1;
             default:
                 exists_o = 1'b0;
@@ -36,10 +36,11 @@ module csr_legalize (
             // 4-byte aligned (mtvec[1:0] = 00 : direct mode only)
             `CSR_MEPC_ADDR, `CSR_MTVEC_ADDR:
                 wdata_o = {wdata_i[31:2], 2'b00};
-            `CSR_MSCRATCH_ADDR, `CSR_MCAUSE_ADDR, `CSR_MTVAL_ADDR:
+            `CSR_MSCRATCH_ADDR, `CSR_MCAUSE_ADDR, `CSR_MTVAL_ADDR,
+            `CSR_MCYCLE_ADDR, `CSR_MCYCLEH_ADDR, `CSR_MINSTRET_ADDR, `CSR_MINSTRETH_ADDR:
                 wdata_o = wdata_i;
 
-            // mip, id registers, misa, counters : read only
+            // mip, id registers, misa, cycle / instret (user copies) : read only
             default:
                 writable_o = 1'b0;
         endcase

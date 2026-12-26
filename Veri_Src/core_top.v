@@ -146,7 +146,7 @@ module core_top (
     wire [`DATA_WIDTH-1:0] mem_wb_csr_wdata_o;
 
     //csr MEM->EXE forwarding (WB->EXE is bypassed inside csr.v)
-    //csr_legalize is shared with csr.v: read-only csr (mip, counters..) never forwarded,
+    //csr_legalize is shared with csr.v: read-only csr (mip, marchid..) never forwarded,
     //and fixed bits (mstatus.MPP, mepc[1:0]..) are already applied to the forwarded value
     wire exe_mem_csr_writable;
     wire [`DATA_WIDTH-1:0] exe_mem_csr_wdata_legal;
@@ -158,8 +158,12 @@ module core_top (
         .wdata_o(exe_mem_csr_wdata_legal)
     );
 
+    //cycle / instret (0xCxx) are read-only copies of mcycle / minstret (0xBxx)
+    wire [`CSR_ADDR_WIDTH-1:0] csr_raddr_real;
+    assign csr_raddr_real = (exe_csr_raddr_o[11:8] == 4'hC) ? {4'hB, exe_csr_raddr_o[7:0]} : exe_csr_raddr_o;
+
     wire [`DATA_WIDTH-1:0] csr_rdata_fwd;
-    assign csr_rdata_fwd = ((exe_mem_csr_we_o == `WRITE_EN) && (exe_mem_csr_writable == 1'b1) && (exe_mem_csr_waddr_o == exe_csr_raddr_o)) ? exe_mem_csr_wdata_legal : csr_rdata_o;
+    assign csr_rdata_fwd = ((exe_mem_csr_we_o == `WRITE_EN) && (exe_mem_csr_writable == 1'b1) && (exe_mem_csr_waddr_o == csr_raddr_real)) ? exe_mem_csr_wdata_legal : csr_rdata_o;
 
     //trap info: id -> id_exe_reg -> exe -> exe_mem_reg -> mem
     wire [`DATA_WIDTH-1:0] id_exception_o;
@@ -210,6 +214,12 @@ module core_top (
     wire wb_retire;
     assign wb_hold = (ctrl_stall_o[4] == `STOP) && (ctrl_stall_o[5] == `STOP);
     assign wb_retire = (mem_wb_inst_valid_o == 1'b1) && (wb_hold == 1'b0);
+
+    //inst in MEM counts too when EXE reads minstret (unless it writes minstret itself)
+    wire mem_writes_minstret;
+    wire mem_instret_incr;
+    assign mem_writes_minstret = (exe_mem_csr_we_o == `WRITE_EN) && ((exe_mem_csr_waddr_o == `CSR_MINSTRET_ADDR) || (exe_mem_csr_waddr_o == `CSR_MINSTRETH_ADDR));
+    assign mem_instret_incr = (mem_inst_valid_o == 1'b1) && (mem_writes_minstret == 1'b0);
 
     assign instr_ce_o = cpu_ce_wire;
     assign instr_addr_o = cpu_pc_wire;
@@ -585,6 +595,7 @@ module core_top (
 
         //instret (valid inst leaving wb)
         .instret_incr_i(wb_retire),
+        .mem_instret_incr_i(mem_instret_incr),
 
         //interrupt lines
         .irq_timer_i(irq_timer_i),

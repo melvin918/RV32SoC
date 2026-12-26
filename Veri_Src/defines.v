@@ -132,8 +132,11 @@
 `define FUNCT12_EBREAK 12'h001
 `define FUNCT12_WFI 12'h105
 
-// fence (runs as nop)
+// fence (runs as nop), fence.i (runs as a jump to pc + 4)
 `define INST_TYPE_FENCE 7'b0001111
+`define INST_FENCE 3'b000
+`define INST_FENCE_I 3'b001
+`define JAL_NEXT 32'h0040006F     //jal x0,+4
 
 // bit position in the exception bus (id -> mem -> interrupt_ctrl), at most one bit is set
 `define EXC_MRET 0
@@ -179,5 +182,5 @@
 `define CSR_MINSTRET_ADDR 12'hB02
 `define CSR_MINSTRETH_ADDR 12'hB82
 `define CSR_CYCLEH_ADDR 12'hC80
-
-
+`define CSR_INSTRET_ADDR 12'hC02
+`define CSR_INSTRETH_ADDR 12'hC82

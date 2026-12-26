@@ -22,7 +22,7 @@ module tb_csr;
         .clk_i (clk), .rst_i (rst),
         .raddr_i (raddr), .rdata_o (rdata),
         .we_i (we), .waddr_i (waddr), .wdata_i (wdata),
-        .instret_incr_i (1'b0),
+        .instret_incr_i (1'b0), .mem_instret_incr_i (1'b0),
         .irq_timer_i (irq_t), .irq_software_i (irq_s), .irq_external_i (irq_e),
         .trap_enter_i (enter), .trap_return_i (ret), .epc_i (epc),
         .interrupt_type_i (itype), .cause_i (cause), .mtval_i (tval),

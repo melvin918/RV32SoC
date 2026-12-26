@@ -11,7 +11,8 @@ module csr (
     input logic [`CSR_ADDR_WIDTH-1:0] waddr_i,
     input logic [`DATA_WIDTH-1:0] wdata_i,
 
-    input logic instret_incr_i,
+    input logic instret_incr_i,                  // the inst in WB retires
+    input logic mem_instret_incr_i,              // the inst in MEM will retire next
 
     // interrupt lines (level) from CLINT / PLIC
     input logic irq_timer_i,
@@ -51,22 +52,6 @@ module csr (
     logic [`RDATA_WIDTH*2-1:0] mcycle;
     logic [`RDATA_WIDTH*2-1:0] minstret;
 
-    always_ff @(posedge clk_i) begin
-        if (rst_i == 1'b1)
-            mcycle <= '0;
-        else
-            mcycle <= mcycle + 64'd1;
-    end
-
-    always_ff @(posedge clk_i) begin
-        if (rst_i == 1'b1)
-            minstret <= '0;
-        else begin
-            if (instret_incr_i)
-                minstret <= minstret + 64'd1;
-        end
-    end
-
     logic mstatus_mie;
     logic mstatus_mpie;
     logic [`DATA_WIDTH-1:0] mie;
@@ -91,6 +76,48 @@ module csr (
     );
 
     assign wr_ok = we_i && writable;
+
+    // counters after the inst in WB (a csr write replaces the increment)
+    logic [`RDATA_WIDTH*2-1:0] mcycle_cur;
+    logic [`RDATA_WIDTH*2-1:0] minstret_cur;
+    logic [`RDATA_WIDTH*2-1:0] minstret_rd;
+
+    always_comb begin
+        mcycle_cur = mcycle;
+        minstret_cur = minstret + {63'd0, instret_incr_i};
+
+        if (wr_ok) begin
+            case (waddr_i)
+                `CSR_MCYCLE_ADDR:
+                    mcycle_cur[31:0] = wdata_legal;
+                `CSR_MCYCLEH_ADDR:
+                    mcycle_cur[63:32] = wdata_legal;
+                `CSR_MINSTRET_ADDR:
+                    minstret_cur = {minstret[63:32], wdata_legal};
+                `CSR_MINSTRETH_ADDR:
+                    minstret_cur = {wdata_legal, minstret[31:0]};
+                default: begin
+                end
+            endcase
+        end
+    end
+
+    // csrr in EXE must also count the older inst that is still in MEM
+    assign minstret_rd = minstret_cur + {63'd0, mem_instret_incr_i};
+
+    logic mcycle_we;
+    assign mcycle_we = wr_ok && ((waddr_i == `CSR_MCYCLE_ADDR) || (waddr_i == `CSR_MCYCLEH_ADDR));
+
+    always_ff @(posedge clk_i) begin
+        if (rst_i == 1'b1) begin
+            mcycle <= '0;
+            minstret <= '0;
+        end
+        else begin
+            mcycle <= mcycle_we ? mcycle_cur : (mcycle + 64'd1);
+            minstret <= minstret_cur;
+        end
+    end
 
     // The inst in WB is older than in EXE / MEM, so csr reads and trap
     // decisions must already see its write (WB bypass)
@@ -213,13 +240,13 @@ module csr (
                 rdata_o = misa;
 
             `CSR_MCYCLE_ADDR, `CSR_CYCLE_ADDR:
-                rdata_o = mcycle[31:0];
+                rdata_o = mcycle_cur[31:0];
             `CSR_MCYCLEH_ADDR, `CSR_CYCLEH_ADDR:
-                rdata_o = mcycle[63:32];
-            `CSR_MINSTRET_ADDR:
-                rdata_o = minstret[31:0];
-            `CSR_MINSTRETH_ADDR:
-                rdata_o = minstret[63:32];
+                rdata_o = mcycle_cur[63:32];
+            `CSR_MINSTRET_ADDR, `CSR_INSTRET_ADDR:
+                rdata_o = minstret_rd[31:0];
+            `CSR_MINSTRETH_ADDR, `CSR_INSTRETH_ADDR:
+                rdata_o = minstret_rd[63:32];
 
             `CSR_MSTATUS_ADDR:   
                 rdata_o = mstatus_cur;

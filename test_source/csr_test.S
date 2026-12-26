@@ -10,6 +10,7 @@
 #   case 14-16 : (d) write to read-only marchid then read right after -> 22
 #   case 17-18 :     rd of csr inst forwarded to next inst / load-use stall on rs1
 #   case 19-23 :     minstret counts retired insts only (no bubble / flushed inst), mcycle > minstret
+#   case 28-33 :     mcycle / minstret writable, minstret exact (old insts in MEM / WB counted)
 #   case 24-27 :     fixed bits of mstatus / mepc, mip read-only and driven by CLINT
 
 #define NOP3  nop; nop; nop
@@ -307,6 +308,82 @@ _start:
     CHECK(27, a0, 0x008)
     CHECK(27, a1, 0x088)
     CHECK(27, a2, 0)
+
+    # ---------------- writable / exact counters ----------------
+    # 28: k insts between the write and the read -> minstret = k exactly
+    csrrw x0, minstret, x0
+    csrrs a0, minstret, x0          # k = 0
+    csrrs a1, minstret, x0          # k = 1
+    csrrs a2, minstret, x0
+    csrrs a3, minstret, x0
+    csrrs a4, minstret, x0
+    CHECK(28, a0, 0)
+    CHECK(28, a1, 1)
+    CHECK(28, a2, 2)
+    CHECK(28, a3, 3)
+    CHECK(28, a4, 4)
+
+    # 29: bubbles and flushed insts are not counted
+    li    t2, 0x00100000
+    csrrw x0, minstret, x0
+    lw    t1, 0(t2)
+    addi  t3, t1, 1                 # 1 bubble
+    beq   x0, x0, 1f
+    nop
+    nop
+1:
+    csrrs a0, minstret, x0
+    CHECK(29, a0, 3)
+
+    # 30: an inst that traps does not retire, the 5 handler insts do
+    csrrw x0, minstret, x0
+    csrrw x0, marchid, x0
+    csrrs a0, minstret, x0
+    CHECK(30, a0, 5)
+
+    # 31: carry into minstreth; instret / instreth show the same counter
+    li    t0, -1
+    li    t1, 7
+    csrrw x0, minstreth, t1
+    csrrw x0, minstret, t0
+    csrrs a0, instret, x0           # right after the write (0xB02 -> 0xC02)
+    csrrs a1, instret, x0
+    csrrs a2, instreth, x0
+    csrrs a3, minstreth, x0
+    CHECK(31, a0, -1)
+    CHECK(31, a1, 0)
+    CHECK(31, a2, 8)
+    CHECK(31, a3, 8)
+
+    # 32: mcycle writable, visible at once, then keeps counting
+    li    t0, 0x1000
+    csrrw x0, mcycle, t0
+    csrrs a0, mcycle, x0
+    csrrw x0, mcycle, t0
+    csrrs a1, cycle, x0
+    csrrw x0, mcycle, t0
+    nop
+    csrrs a2, mcycle, x0
+    csrrs a3, mcycle, x0
+    csrrs a4, mcycle, x0
+    csrrs a5, mcycle, x0
+    CHECK(32, a0, 0x1000)
+    CHECK(32, a1, 0x1000)
+    CHECK(32, a2, 0x1000)
+    sub   a5, a5, a4
+    CHECK(32, a5, 1)
+
+    # 33: carry into mcycleh
+    li    t0, -2
+    li    t1, 5
+    csrrw x0, mcycleh, t1
+    csrrw x0, mcycle, t0
+    NOP3
+    NOP3
+    csrrs a0, mcycleh, x0
+    csrrs a1, cycleh, x0
+    CHECK(33, a0, 6)
+    CHECK(33, a1, 6)
 
 pass:
     li   x27, 1
