@@ -30,7 +30,7 @@ TEST_BIN   = $(TEST_DIR)/test.bin
 # ==========================================
 # 執行規則 (Target Rules)
 # ==========================================
-.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp
 
 # 預設輸入 make 時，同時編譯組語與 Verilog 硬體
 all: build_rv build_sim
@@ -198,9 +198,27 @@ timer:
 	$(MAKE) crun PROG=timer_demo
 	@grep -q "^PASS" log/console.log
 
+# 14. 分支預測測試
+#    (1) 單元測試 tb_branch_predict.v：查表、2-bit 計數器、替換、隨機比對
+#    (2) 全 SoC 測試 bp_test.S：迴圈變快、jalr 目的地改變、fence.i、trap、minstret
+#    預期：兩個都印出 [PASS]
+BP_UNIT_DIR = obj_dir_bp_unit
+BP_ARCH     = -march=rv32im_zicsr_zifencei -mabi=ilp32 -nostdlib -nostartfiles -Ttext=0x0
+
+bp: build_sim
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_branch_predict \
+		$(TEST_DIR)/tb_branch_predict.v -Mdir $(BP_UNIT_DIR) > /dev/null
+	./$(BP_UNIT_DIR)/Vtb_branch_predict | tee $(BP_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(BP_UNIT_DIR)/result.log
+	$(RV_GCC) $(BP_ARCH) -o $(TEST_DIR)/bp_test.elf $(TEST_DIR)/bp_test.S
+	$(RV_OBJCOPY) -O binary $(TEST_DIR)/bp_test.elf $(TEST_DIR)/bp_test.bin
+	$(RV_OBJDUMP) -d $(TEST_DIR)/bp_test.elf > $(TEST_DIR)/bp_test.dump
+	mkdir -p log
+	./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/bp_test.bin
+
 # 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
 clean:
-	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit
+	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit
 	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump
 	rm -f wave.vcd
 	rm -rf isa_build

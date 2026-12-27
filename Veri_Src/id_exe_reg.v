@@ -23,6 +23,8 @@ module id_exe_reg (
     input wire [`DATA_WIDTH-1:0] exception_val_i,
 
     input wire inst_valid_i,
+    input wire pred_taken_i,
+    input wire [`ADDR_WIDTH-1:0] pred_target_i,
 
     //to exe
     output reg [`DATA_WIDTH-1:0] inst_o,
@@ -39,6 +41,8 @@ module id_exe_reg (
     output reg [`DATA_WIDTH-1:0] exception_val_o,
 
     output reg inst_valid_o,
+    output reg pred_taken_o,
+    output reg [`ADDR_WIDTH-1:0] pred_target_o,
 
     output reg inst_is_load_o,
     output reg [`RADDR_WIDTH-1:0] rd_o
@@ -60,6 +64,8 @@ module id_exe_reg (
             exception_o <= `ZERO;
             exception_val_o <= `ZERO;
             inst_valid_o <= 1'b0;
+            pred_taken_o <= 1'b0;
+            pred_target_o <= `ZERO;
         end
         else if ((stall_i[2] == `STOP) && (stall_i[3] == `STOP)) begin
             inst_o <= inst_o;
@@ -75,6 +81,8 @@ module id_exe_reg (
             exception_o <= exception_o;
             exception_val_o <= exception_val_o;
             inst_valid_o <= inst_valid_o;
+            pred_taken_o <= pred_taken_o;
+            pred_target_o <= pred_target_o;
         end
         else if ((stall_i[2] == `STOP) && (stall_i[3] == `NOSTOP)) begin
             inst_o <= `NOP;
@@ -90,6 +98,8 @@ module id_exe_reg (
             exception_o <= `ZERO;
             exception_val_o <= `ZERO;
             inst_valid_o <= 1'b0;
+            pred_taken_o <= 1'b0;
+            pred_target_o <= `ZERO;
         end
         else if (flush_jump_i == 1'b1) begin
             inst_o <= `NOP;
@@ -105,6 +115,8 @@ module id_exe_reg (
             exception_o <= `ZERO;
             exception_val_o <= `ZERO;
             inst_valid_o <= 1'b0;
+            pred_taken_o <= 1'b0;
+            pred_target_o <= `ZERO;
         end
         else begin 
             inst_o <= inst_i;
@@ -120,6 +132,8 @@ module id_exe_reg (
             exception_o <= exception_i;
             exception_val_o <= exception_val_i;
             inst_valid_o <= inst_valid_i;
+            pred_taken_o <= pred_taken_i;
+            pred_target_o <= pred_target_i;
 
         end
     end    

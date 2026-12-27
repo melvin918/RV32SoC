@@ -9,6 +9,10 @@ module pc_reg (
     input wire flush_jump_i,
     input wire [`ADDR_WIDTH-1:0] new_pc_i,
 
+    //from branch_predict
+    input wire pred_taken_i,
+    input wire [`ADDR_WIDTH-1:0] pred_target_i,
+
     output reg [`ADDR_WIDTH-1:0] pc_o,
     output reg ce_o
     );
@@ -27,6 +31,8 @@ module pc_reg (
             pc_o <= pc_o;
         else if (flush_jump_i == 1'b1)
             pc_o <= new_pc_i;
+        else if (pred_taken_i == 1'b1)
+            pc_o <= pred_target_i;
         else
             pc_o <= pc_o + 4;     
     end

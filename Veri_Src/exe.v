@@ -15,6 +15,8 @@ module exe (
     input wire [`DATA_WIDTH-1:0] csr_rdata_i,
     input wire [`DATA_WIDTH-1:0] exception_i,
     input wire [`DATA_WIDTH-1:0] exception_val_i,
+    input wire pred_taken_i,
+    input wire [`ADDR_WIDTH-1:0] pred_target_i,
 
     //to exe_mem_reg
     output reg reg_we_o,
@@ -38,6 +40,11 @@ module exe (
     //to pipe_ctrl
     output reg [`ADDR_WIDTH-1:0] jump_addr_o,
     output reg jump_en_o,
+    output wire redirect_en_o,                        // prediction was wrong
+    output wire [`ADDR_WIDTH-1:0] redirect_addr_o,
+
+    //to branch_predict
+    output wire bp_upd_en_o,
     output reg stall_o
     
 );
@@ -57,6 +64,18 @@ module exe (
             exception_val_o = jump_addr_o;
         end
     end
+
+    //check the prediction: direction or target differs from the real result
+    //(a bubble has pred_taken = 0 and jump_en = 0, never redirects)
+    wire [`ADDR_WIDTH-1:0] pc_plus4 = inst_addr_i + 4;
+    assign redirect_en_o = (pred_taken_i != jump_en_o) || ((jump_en_o == 1'b1) && (pred_target_i != jump_addr_o));
+    assign redirect_addr_o = (jump_en_o == 1'b1) ? jump_addr_o : pc_plus4;
+
+    //train on every branch / jump, and on any other inst that was predicted taken (old code changed).
+    //never learn a jump to pc + 4: fence.i runs as one and must always flush IF / ID
+    wire is_b_j = (opcode == `INST_B_TYPE) || (opcode == `INST_J_TYPE_JAL) || (opcode == `INST_J_TYPE_JALR);
+    wire bad_target = (jump_en_o == 1'b1) && ((jump_addr_o == pc_plus4) || (jump_addr_o[1:0] != 2'b00));
+    assign bp_upd_en_o = ((is_b_j == 1'b1) || (pred_taken_i == 1'b1)) && (bad_target == 1'b0);
 
     // to exe_i_type
     wire [`RDATA_WIDTH-1:0] i_reg_wdata;

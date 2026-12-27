@@ -11,6 +11,10 @@ module if_stage (
     input wire flush_jump_i,
     input wire [`ADDR_WIDTH-1:0] new_pc_i,
 
+    //from branch_predict
+    input wire pred_taken_i,
+    input wire [`ADDR_WIDTH-1:0] pred_target_i,
+
     output wire ce_o,
     output wire [`DATA_WIDTH-1:0] inst_o, 
     output wire [`ADDR_WIDTH-1:0] pc_o
@@ -26,6 +30,8 @@ module if_stage (
         .stall_i(stall_i),
         .flush_jump_i(flush_jump_i),
         .new_pc_i(new_pc_i),
+        .pred_taken_i(pred_taken_i),
+        .pred_target_i(pred_target_i),
         
         // to rom
         .ce_o(ce_o),

@@ -91,6 +91,17 @@ module core_top (
     wire exe_jump_en_o;
     wire [`ADDR_WIDTH-1:0] exe_jump_addr_o;
 
+    //branch prediction: predicted in IF, travels with the inst, checked in EXE
+    wire bp_pred_taken;
+    wire [`ADDR_WIDTH-1:0] bp_pred_target;
+    wire if_id_pred_taken_o;
+    wire [`ADDR_WIDTH-1:0] if_id_pred_target_o;
+    wire id_exe_pred_taken_o;
+    wire [`ADDR_WIDTH-1:0] id_exe_pred_target_o;
+    wire exe_redirect_en_o;
+    wire [`ADDR_WIDTH-1:0] exe_redirect_addr_o;
+    wire exe_bp_upd_en_o;
+
     wire mem_mem_req_o;
     wire mem_mem_we_o;
     wire [`ADDR_WIDTH-1:0] mem_mem_addr_o;
@@ -243,9 +254,29 @@ module core_top (
         .flush_jump_i(ctrl_flush_jump_o), 
         .new_pc_i(ctrl_new_pc_o),    
 
+        //from branch_predict
+        .pred_taken_i(bp_pred_taken),
+        .pred_target_i(bp_pred_target),
+
         .pc_o(cpu_pc_wire),
         .ce_o(cpu_ce_wire),
         .inst_o(if_id_wire)
+    );
+
+    branch_predict branch_predict0(
+        .clk_i(clk_i),
+        .rst_i(rst_i),
+
+        //predict (IF)
+        .pc_i(cpu_pc_wire),
+        .pred_taken_o(bp_pred_taken),
+        .pred_target_o(bp_pred_target),
+
+        //update (EXE), not for an inst killed by a trap
+        .upd_en_i((exe_bp_upd_en_o == 1'b1) && (int_flush_o == 1'b0)),
+        .upd_pc_i(id_exe_inst_addr_o),
+        .upd_taken_i(exe_jump_en_o),
+        .upd_target_i(exe_jump_addr_o)
     );
 
     pipe_ctrl pipe_ctrl0(
@@ -253,8 +284,8 @@ module core_top (
         //.stall_if_i(if_stall_o), 
         .stall_id_i(id_stall_o), 
         .stall_exe_i(exe_stall_o),
-        .jump_en_i(exe_jump_en_o),
-        .jump_addr_i(exe_jump_addr_o),
+        .jump_en_i(exe_redirect_en_o),
+        .jump_addr_i(exe_redirect_addr_o),
         .trap_flush_i(int_flush_o),
         .trap_new_pc_i(int_new_pc_o),
         .stall_o(ctrl_stall_o),
@@ -274,11 +305,15 @@ module core_top (
         .inst_i(if_id_wire),
         .inst_addr_i(cpu_pc_wire),
         .inst_valid_i(cpu_ce_wire),
+        .pred_taken_i(bp_pred_taken),
+        .pred_target_i(bp_pred_target),
 
         //to id
         .inst_o(if_id_inst_o),
         .inst_addr_o(if_id_inst_addr_o),
-        .inst_valid_o(if_id_inst_valid_o)
+        .inst_valid_o(if_id_inst_valid_o),
+        .pred_taken_o(if_id_pred_taken_o),
+        .pred_target_o(if_id_pred_target_o)
     );
 
     //ID
@@ -377,6 +412,8 @@ module core_top (
         .exception_val_i(id_exception_val_o),
 
         .inst_valid_i(if_id_inst_valid_o),
+        .pred_taken_i(if_id_pred_taken_o),
+        .pred_target_i(if_id_pred_target_o),
 
         //to exe
         .inst_o(id_exe_inst_o),
@@ -392,7 +429,9 @@ module core_top (
         .exception_o(id_exe_exception_o),
         .exception_val_o(id_exe_exception_val_o),
 
-        .inst_valid_o(id_exe_inst_valid_o)
+        .inst_valid_o(id_exe_inst_valid_o),
+        .pred_taken_o(id_exe_pred_taken_o),
+        .pred_target_o(id_exe_pred_target_o)
     );
 
     //EXE
@@ -412,6 +451,8 @@ module core_top (
 
         .exception_i(id_exe_exception_o),
         .exception_val_i(id_exe_exception_val_o),
+        .pred_taken_i(id_exe_pred_taken_o),
+        .pred_target_i(id_exe_pred_target_o),
 
         //from csr (after MEM->EXE forwarding)
         .csr_rdata_i(csr_rdata_fwd),
@@ -441,6 +482,9 @@ module core_top (
 
         .jump_addr_o(exe_jump_addr_o),
         .jump_en_o(exe_jump_en_o),
+        .redirect_en_o(exe_redirect_en_o),
+        .redirect_addr_o(exe_redirect_addr_o),
+        .bp_upd_en_o(exe_bp_upd_en_o),
         .stall_o(exe_stall_o)
     );
 
