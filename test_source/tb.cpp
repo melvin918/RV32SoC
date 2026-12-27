@@ -30,6 +30,15 @@ double sc_time_stamp() {
     tfp->dump(main_time);
  }
 
+// board model: a driven pin shows its own output value,
+// pin 4 ~ 7 are wired to pin 0 ~ 3, every other pin gets ext (default 0)
+uint8_t gpio_pins(Vsoc_top *top, uint8_t ext) {
+    uint8_t oe = top->gpio_oe_o;
+    uint8_t driven = top->gpio_o & oe;
+    uint8_t wire = driven << 4;
+    return driven | ((wire | ext) & ~oe);
+}
+
 int main(int argc,char **argv) {
 
     Verilated::commandArgs(argc,argv);
@@ -40,7 +49,8 @@ int main(int argc,char **argv) {
         return -1;
     }
 
-    // --ext-irq : model external devices, bit 1 ~ 4 of x25 = interrupt line of source 1 ~ 4
+    // --ext-irq : model external devices, bit 4 of x25 = interrupt line of source 4,
+    //             bit 1 of x25 = gpio pin 0 (the gpio is source 1; source 2 = timer, 3 = uart)
     bool ext_irq = (argc > 2) && (string(argv[2]) == "--ext-irq");
 
     VerilatedVcdC* tfp = new VerilatedVcdC(); 
@@ -52,6 +62,8 @@ int main(int argc,char **argv) {
     sim_mem_load_bin(top->soc_top->data_ram0, string(argv[1]));
     
     top->irq_src_i = 0;
+    top->gpio_i = 0;
+    top->uart_rx_i = 1;
     top->rst_i = 1;
     for (int i = 0 ; i < 5 ; i ++)
         one_cycle(top, tfp);
@@ -64,8 +76,10 @@ int main(int argc,char **argv) {
 
     for (cycles = 0; cycles < MAX_SIM_CYCLE; cycles++) {
         one_cycle(top, tfp);
-        if (ext_irq)
-            top->irq_src_i = (sim_regs_read(top->soc_top->u_core_top->regfile0, 25) >> 1) & 0xF;
+        uint32_t ext = ext_irq ? sim_regs_read(top->soc_top->u_core_top->regfile0, 25) : 0;
+        top->irq_src_i = (ext >> 4) & 0x1;
+        top->gpio_i = gpio_pins(top, (ext >> 1) & 0x1);
+        top->uart_rx_i = top->uart_tx_o;     // board model: tx is wired back to rx
         if (top->halt_o) {
             halted = true;
             break;

@@ -30,7 +30,7 @@ TEST_BIN   = $(TEST_DIR)/test.bin
 # ==========================================
 # 執行規則 (Target Rules)
 # ==========================================
-.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp gpio gptimer uart
 
 # 預設輸入 make 時，同時編譯組語與 Verilog 硬體
 all: build_rv build_sim
@@ -216,9 +216,51 @@ bp: build_sim
 	mkdir -p log
 	./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/bp_test.bin
 
+# 15. GPIO 測試
+#    (1) 單元測試 tb_gpio.v：暫存器、同步器、上升緣 / 高電位、寫 1 清除
+#    (2) C 程式 gpio_test.c：經由 bus 與 PLIC（tb.cpp 把腳位 0~3 接到 4~7）
+#    預期：兩個都印出 PASS
+GPIO_UNIT_DIR = obj_dir_gpio_unit
+
+gpio: build_sim
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_gpio \
+		$(TEST_DIR)/tb_gpio.v -Mdir $(GPIO_UNIT_DIR) > /dev/null
+	./$(GPIO_UNIT_DIR)/Vtb_gpio | tee $(GPIO_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(GPIO_UNIT_DIR)/result.log
+	$(MAKE) crun PROG=gpio_test
+	@grep -q "^PASS" log/console.log
+
+# 16. 通用計時器 timer.v 測試（make timer 是 CLINT 的示範，不是這個）
+#    (1) 單元測試 tb_timer.v：除頻、週期、單次模式、暫停、寫 1 清除
+#    (2) C 程式 gptimer_test.c：經由 bus 與 PLIC，並和 GPIO 共用一個 handler
+#    預期：兩個都印出 PASS
+GPTIMER_UNIT_DIR = obj_dir_gptimer_unit
+
+gptimer: build_sim
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_timer \
+		$(TEST_DIR)/tb_timer.v -Mdir $(GPTIMER_UNIT_DIR) > /dev/null
+	./$(GPTIMER_UNIT_DIR)/Vtb_timer | tee $(GPTIMER_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(GPTIMER_UNIT_DIR)/result.log
+	$(MAKE) crun PROG=gptimer_test
+	@grep -q "^PASS" log/console.log
+
+# 17. UART 測試
+#    (1) 單元測試 tb_uart.v：獨立的收發模型，檢查位元長度、overrun、frame error、速度誤差
+#    (2) C 程式 uart_test.c：經由 bus 與 PLIC 中斷收發（tb.cpp 把 tx 接回 rx）
+#    預期：兩個都印出 PASS
+UART_UNIT_DIR = obj_dir_uart_unit
+
+uart: build_sim
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_uart \
+		$(TEST_DIR)/tb_uart.v -Mdir $(UART_UNIT_DIR) > /dev/null
+	./$(UART_UNIT_DIR)/Vtb_uart | tee $(UART_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(UART_UNIT_DIR)/result.log
+	$(MAKE) crun PROG=uart_test
+	@grep -q "^PASS" log/console.log
+
 # 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
 clean:
-	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit
+	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit obj_dir_gpio_unit obj_dir_gptimer_unit obj_dir_uart_unit
 	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump
 	rm -f wave.vcd
 	rm -rf isa_build

@@ -16,6 +16,8 @@
 
 #define MSTATUS_MIE   (1u << 3)      /* global interrupt enable            */
 #define MIE_MTIE      (1u << 7)      /* timer interrupt enable             */
+#define MIE_MEIE      (1u << 11)     /* external interrupt enable          */
 #define MCAUSE_TIMER  0x80000007u    /* bit 31 = interrupt, 7 = timer      */
+#define MCAUSE_EXTERNAL 0x8000000Bu  /* 11 = external (plic)               */
 
 #endif

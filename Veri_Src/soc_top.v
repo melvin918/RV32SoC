@@ -6,18 +6,31 @@ module soc_top (
   input logic clk_i,
   input logic rst_i,
 
-  // external interrupt sources (level), id 1 ~ 4
-  input logic [4:1] irq_src_i,
+  // external interrupt source (level), id 4 (id 1 = gpio, id 2 = timer, id 3 = uart)
+  input logic [4:4] irq_src_i,
+
+  // gpio pins
+  input logic [7:0] gpio_i,
+  output logic [7:0] gpio_o,
+  output logic [7:0] gpio_oe_o,
+
+  // uart lines, 1 = idle
+  input logic uart_rx_i,
+  output logic uart_tx_o,
 
   output logic halt_o
 
 );
     
-    localparam NrDevices = 4;
+    localparam NrDevices = 7;
     localparam DevConsole = 1;
     localparam DevClint = 2;
     localparam DevPlic = 3;
+    localparam DevGpio = 4;
+    localparam DevTimer = 5;
+    localparam DevUart = 6;
     localparam NrIrqSources = 4;
+    localparam NrGpioPins = 8;
     localparam NrHosts = 1;
     localparam HostCore = 0;
     localparam DevRam = 0;
@@ -62,11 +75,22 @@ module soc_top (
     assign cfg_device_addr_mask [DevClint] = ~32'h0000_FFFF;
     assign cfg_device_addr_base [DevPlic] = 32'h0C00_0000;
     assign cfg_device_addr_mask [DevPlic] = ~32'h03FF_FFFF;
+    assign cfg_device_addr_base [DevGpio] = 32'h1000_0000;
+    assign cfg_device_addr_mask [DevGpio] = ~32'h0000_0FFF;
+    assign cfg_device_addr_base [DevTimer] = 32'h1000_1000;
+    assign cfg_device_addr_mask [DevTimer] = ~32'h0000_0FFF;
+    assign cfg_device_addr_base [DevUart] = 32'h1000_2000;
+    assign cfg_device_addr_mask [DevUart] = ~32'h0000_0FFF;
 
     // interrupt lines (clint / plic -> core_top -> csr)
     logic timer_irq;
     logic software_irq;
     logic external_irq;
+
+    // device interrupt lines (device -> plic)
+    logic gpio_irq;
+    logic gptimer_irq;                               // timer_irq is the clint one
+    logic uart_irq;
 
     bus #(
         .NrDevices (NrDevices),
@@ -190,8 +214,66 @@ module soc_top (
         .rdata_o (device_rdata [DevPlic]),
         .err_o (device_err [DevPlic]),
 
-        .irq_src_i (irq_src_i),
+        .irq_src_i ({irq_src_i, uart_irq, gptimer_irq, gpio_irq}), // id 4, 3, 2, 1
         .irq_external_o (external_irq)
+    );
+
+    gpio #(
+        .NrPins (NrGpioPins)
+    ) gpio0 (
+        .clk_i (clk_i),
+        .rst_i (rst_i),
+
+        .req_i (device_req [DevGpio]),
+        .we_i (device_we [DevGpio]),
+        .be_i (device_be [DevGpio]),
+        .addr_i (device_addr [DevGpio]),
+        .wdata_i (device_wdata [DevGpio]),
+
+        .rvalid_o (device_rvalid [DevGpio]),
+        .rdata_o (device_rdata [DevGpio]),
+        .err_o (device_err [DevGpio]),
+
+        .gpio_i (gpio_i),
+        .gpio_o (gpio_o),
+        .gpio_oe_o (gpio_oe_o),
+        .irq_o (gpio_irq)
+    );
+
+    timer timer0 (
+        .clk_i (clk_i),
+        .rst_i (rst_i),
+
+        .req_i (device_req [DevTimer]),
+        .we_i (device_we [DevTimer]),
+        .be_i (device_be [DevTimer]),
+        .addr_i (device_addr [DevTimer]),
+        .wdata_i (device_wdata [DevTimer]),
+
+        .rvalid_o (device_rvalid [DevTimer]),
+        .rdata_o (device_rdata [DevTimer]),
+        .err_o (device_err [DevTimer]),
+
+        .irq_o (gptimer_irq)
+    );
+
+    uart uart0 (
+        .clk_i (clk_i),
+        .rst_i (rst_i),
+
+        .req_i (device_req [DevUart]),
+        .we_i (device_we [DevUart]),
+        .be_i (device_be [DevUart]),
+        .addr_i (device_addr [DevUart]),
+        .wdata_i (device_wdata [DevUart]),
+
+        .rvalid_o (device_rvalid [DevUart]),
+        .rdata_o (device_rdata [DevUart]),
+        .err_o (device_err [DevUart]),
+
+        .rx_i (uart_rx_i),
+        .tx_o (uart_tx_o),
+        .irq_o (uart_irq)
     );
 
     assign device_rvalid [DevRam] = device_req [DevRam];

@@ -1,5 +1,8 @@
 # plic_test.S : external interrupts through the PLIC (run by `make plic`)
-#   s9(x25) bit 1 ~ 4 = interrupt line of external source 1 ~ 4 (tb.cpp --ext-irq)
+#   source 1 = gpio : s9(x25) bit 1 drives pin 0 (tb.cpp --ext-irq)
+#   source 2 = timer: one shot with PERIOD = 0, fires when CTRL = 7 is written
+#   source 3 = uart : IE = 1 -> "ready to send" interrupt, fires at once
+#   source 4        : s9 bit 4 = interrupt line (tb.cpp --ext-irq)
 #   gp(x3) = current case; x27 = 1 pass, x26 = 1 done
 #   handler: s4 = last mcause, tp = trap count, a6 = log (4 bits per trap)
 #     log value: 1 ~ 4 = external source id, 0xA = software, 0xB = timer
@@ -23,6 +26,11 @@ _start:
   li a7, 0               # timer hits on the claim load
   la t0, handler
   csrw mtvec, t0
+  li t0, 0x10000000      # gpio pin 0: high level interrupt (TYPE = 0 after reset)
+  li t1, 1
+  sw t1, 12(t0)          # IE
+  li s5, 0x10001000      # timer
+  sw x0, 8(s5)           # PERIOD
 
   # 1: registers through the bus
   li t0, 3
@@ -44,7 +52,9 @@ _start:
   li t0, 0x888
   csrw mie, t0
   csrsi mstatus, 8
-  li s9, 0x8             # source 3
+  li t0, 0x10002008      # source 3: uart ready to send, fires at once
+  li t1, 1
+  sw t1, 0(t0)
   NOP16
   NOP16
   CHECK(2, tp, 1)
@@ -54,7 +64,15 @@ _start:
   # 3: three together: priority 5 first, then equal priority -> small id
   li tp, 0
   li a6, 0
-  li s9, 0xE             # source 1, 2, 3
+  csrci mstatus, 8       # all three are pending before the cpu looks
+  li t0, 7
+  sw t0, 0(s5)           # source 2: one shot timer, fires at once
+  li t0, 0x10002008      # source 3
+  li t1, 1
+  sw t1, 0(t0)
+  li s9, 0x2             # source 1
+  NOP16
+  csrsi mstatus, 8
   NOP16
   NOP16
   NOP16
@@ -85,6 +103,10 @@ _start:
   CHECK(5, tp, 0)
   li s9, 0
   csrci mstatus, 8
+  NOP4                   # pin 0 is low now: clear the latched gpio IP
+  li t0, 0x10000010
+  li t1, 1
+  sw t1, 0(t0)
   li t0, 0x1E            # drain what is still pending in the plic
   sw t0, 0(s6)
   li t0, 1
@@ -100,7 +122,8 @@ _start:
   li t0, 1
   sw t0, 0(s0)
   sw t0, 0(s1)
-  li s9, 0x4             # source 2
+  li t0, 7
+  sw t0, 0(s5)           # source 2: one shot timer, fires at once
   NOP4
   csrsi mstatus, 8
   NOP16
@@ -116,7 +139,8 @@ _start:
   li s8, 1
 sweep:
   li tp, 0
-  li s9, 0x4
+  li t0, 7
+  sw t0, 0(s5)           # source 2: one shot timer, fires at once
   NOP4
   lw t0, 0(s2)
   add t0, t0, s8
@@ -132,8 +156,8 @@ claim_pc:
   bne a0, t2, fail
   li t2, 1
   bne tp, t2, fail
-  li s9, 0
-  NOP4
+  li t0, 1
+  sw t0, 16(s5)          # clear the timer IP
   sw a0, 4(s7)
   addi s8, s8, 1
   li t2, 24
@@ -176,5 +200,20 @@ h_external:
   not t6, t6
   and s9, s9, t6         # serve the device: its line goes low
   NOP4
+  li t6, 1
+  bne t5, t6, 2f
+  li t6, 0x10000010      # source 1: clear the gpio IP before complete
+  sw t5, 0(t6)
+2:
+  li t6, 2
+  bne t5, t6, 3f
+  li t6, 1
+  sw t6, 16(s5)          # source 2: clear the timer IP before complete
+3:
+  li t6, 3
+  bne t5, t6, 4f
+  li t6, 0x10002008      # source 3: uart IE = 0 before complete
+  sw x0, 0(t6)
+4:
   sw t5, 4(s7)           # complete
   mret
