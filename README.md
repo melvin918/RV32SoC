@@ -1,5 +1,5 @@
 <!-- 在這裡加上：課程名稱、姓名、學號 -->
-# RV32IM SoC：五級管線 RISC-V 處理器與周邊
+# RV32IM SoC：5 - stage pipeline RISC-V 處理器與周邊
 
 從 CPU 核心、中斷系統到周邊的完整 SoC，以 SystemVerilog / Verilog 實作，用 Verilator 模擬驗證，可以執行裸機 C 程式與 CoreMark。
 
