@@ -14,6 +14,33 @@
 | 中斷與例外 | 3 種中斷、9 種同步例外，精確中斷 |
 | 周邊 | GPIO、Timer、UART、I2C，全部經由 PLIC 產生中斷 |
 
+## 專題內容
+
+### 期中：分支預測
+
+| 模組 | 功能 | 檔案 | 測試 |
+|---|---|---|---|
+| **Branch Predictor** | 64 項 BTB + 2-bit BHT；IF 預測、EXE 檢查並訓練 | [`branch_predict.v`](Veri_Src/branch_predict.v) | `make bp` |
+
+成效：CoreMark 的 CPI 由 1.270 降到 1.114，速度提升 **14.08%**（[詳細數據](#效能分支預測的效果)）。
+
+### 期末：中斷控制器與周邊
+
+| 模組 | 功能 | 檔案 | 測試 |
+|---|---|---|---|
+| **PLIC** | 管理 4 個外部中斷：優先權、個別開關、門檻、claim / complete | [`plic.v`](Veri_Src/plic.v) | `make plic` |
+| **Timer** | 可除頻的 32-bit 計時器，週期或單次觸發 | [`timer.v`](Veri_Src/timer.v) | `make gptimer` |
+| **GPIO** | 8 個腳位，可設方向；上升緣或高電位中斷 | [`gpio.v`](Veri_Src/gpio.v) | `make gpio` |
+| **UART** | 8N1 收發，可調 baud rate；偵測 overrun 與 frame error | [`uart.v`](Veri_Src/uart.v) | `make uart` |
+| **I2C** | Master，支援重複 START、ACK / NACK、clock stretching | [`i2c.v`](Veri_Src/i2c.v) | `make i2c` |
+
+四個周邊都接到 PLIC，一次中斷的流程如下：
+
+```text
+周邊發生事件 → PLIC 選出優先權最高的 → CPU 進入 handler
+→ 讀 claim 得知是誰 → 處理並清除周邊的中斷 → 寫 complete → mret 返回
+```
+
 ## 系統架構
 
 ```mermaid
@@ -281,7 +308,7 @@ Veri_Src/          RTL
   if_*, id*, exe*, mem*   管線各階段與管線暫存器
   branch_predict.v   BTB + BHT
   pipe_ctrl.v        stall / flush
-  interrupt_ctrl.v   決定要不要進入 trap
+  interrupt_ctrl.v   決定要不要進入 trap中斷
   csr.v              CSR
 test_source/       測試與 C 執行環境
   tb.cpp             模擬主程式，也模擬板子（GPIO 接線、UART 回接、I2C 記憶體）
