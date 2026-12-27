@@ -6,6 +6,7 @@
  *   0x1000_0000 ~ 0x1000_0FFF : GPIO (8 pins, PLIC source 1)
  *   0x1000_1000 ~ 0x1000_1FFF : TIMER (general purpose, PLIC source 2)
  *   0x1000_2000 ~ 0x1000_2FFF : UART (8N1, PLIC source 3)
+ *   0x1000_3000 ~ 0x1000_3FFF : I2C (single master, PLIC source 4)
  */
 #ifndef SOC_REG_H
 #define SOC_REG_H
@@ -62,9 +63,25 @@
 #define UART_IE_TX         0x1u          /* turn off when nothing is left to send */
 #define UART_IE_RX         0x2u
 
+#define I2C_BASE           0x10003000u
+#define I2C_DATA           0x00u         /* write = byte to send, read = received byte */
+#define I2C_CMD            0x04u         /* write = start, ignored while busy */
+#define I2C_STATUS         0x08u
+#define I2C_IE             0x0Cu         /* bit 0 = interrupt when DONE       */
+#define I2C_DIV            0x10u         /* 1/4 bit = DIV + 1 clk, 16 bit, at least 3 */
+#define I2C_CMD_START      0x01u
+#define I2C_CMD_STOP       0x02u
+#define I2C_CMD_WRITE      0x04u
+#define I2C_CMD_READ       0x08u
+#define I2C_CMD_NACK       0x10u         /* with READ: this is the last byte  */
+#define I2C_ST_BUSY        0x1u
+#define I2C_ST_NACK        0x2u          /* nobody answered the last WRITE    */
+#define I2C_ST_DONE        0x4u          /* write 1 to clear                  */
+
 /* PLIC source id */
 #define IRQ_GPIO           1u
 #define IRQ_TIMER          2u
 #define IRQ_UART           3u
+#define IRQ_I2C            4u
 
 #endif

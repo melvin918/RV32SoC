@@ -42,18 +42,10 @@ void put_hex(uint32_t val)
  * as it is produced gives reversed output (49 -> "94").
  * Store the digits into buf from the END toward the front, then print
  * buf from the first stored digit forward -> correct order.            */
-void put_dec(int32_t val)
+void put_udec(uint32_t u)
 {
-    char buf[10];                 /* 2^31 = 2147483648 : 10 digits      */
+    char buf[10];                 /* 2^32 - 1 = 4294967295 : 10 digits  */
     int  i = sizeof(buf);
-    uint32_t u;
-
-    if (val < 0) {
-        put_char('-');
-        u = 0u - (uint32_t)val;   /* also correct for INT32_MIN         */
-    } else {
-        u = (uint32_t)val;
-    }
 
     do {
         buf[--i] = (char)('0' + (u % 10));
@@ -64,9 +56,20 @@ void put_dec(int32_t val)
         put_char(buf[i++]);
 }
 
+void put_dec(int32_t val)
+{
+    if (val < 0) {
+        put_char('-');
+        put_udec(0u - (uint32_t)val);   /* also correct for INT32_MIN   */
+    } else {
+        put_udec((uint32_t)val);
+    }
+}
+
 void kprintf(const char *fmt, ...)
 {
     va_list ap;
+    int digits;                   /* %04x : at least 4 digits           */
     va_start(ap, fmt);
 
     for (; *fmt; fmt++) {
@@ -75,11 +78,19 @@ void kprintf(const char *fmt, ...)
             continue;
         }
         fmt++;
+        digits = 1;
+        if (*fmt == '0' && fmt[1] >= '1' && fmt[1] <= '8' && fmt[2] == 'x') {
+            digits = fmt[1] - '0';
+            fmt += 2;
+        }
+        else if (*fmt == 'l' && (fmt[1] == 'u' || fmt[1] == 'd' || fmt[1] == 'x'))
+            fmt++;                /* long is 32 bit on rv32             */
         switch (*fmt) {
         case 's': put_str(va_arg(ap, const char *));          break;
         case 'c': put_char((char)va_arg(ap, int));            break;
         case 'd': put_dec(va_arg(ap, int32_t));               break;
-        case 'x': put_hex(va_arg(ap, uint32_t));              break;
+        case 'u': put_udec(va_arg(ap, uint32_t));             break;
+        case 'x': put_hex_n(va_arg(ap, uint32_t), digits);    break;
         case 'p':
             put_str("0x");
             put_hex_n((uint32_t)(uintptr_t)va_arg(ap, void *), 8);

@@ -6,9 +6,6 @@ module soc_top (
   input logic clk_i,
   input logic rst_i,
 
-  // external interrupt source (level), id 4 (id 1 = gpio, id 2 = timer, id 3 = uart)
-  input logic [4:4] irq_src_i,
-
   // gpio pins
   input logic [7:0] gpio_i,
   output logic [7:0] gpio_o,
@@ -18,17 +15,24 @@ module soc_top (
   input logic uart_rx_i,
   output logic uart_tx_o,
 
+  // i2c lines, open drain : oe = 1 pulls the line to 0
+  input logic i2c_scl_i,
+  output logic i2c_scl_oe_o,
+  input logic i2c_sda_i,
+  output logic i2c_sda_oe_o,
+
   output logic halt_o
 
 );
     
-    localparam NrDevices = 7;
+    localparam NrDevices = 8;
     localparam DevConsole = 1;
     localparam DevClint = 2;
     localparam DevPlic = 3;
     localparam DevGpio = 4;
     localparam DevTimer = 5;
     localparam DevUart = 6;
+    localparam DevI2c = 7;
     localparam NrIrqSources = 4;
     localparam NrGpioPins = 8;
     localparam NrHosts = 1;
@@ -81,6 +85,8 @@ module soc_top (
     assign cfg_device_addr_mask [DevTimer] = ~32'h0000_0FFF;
     assign cfg_device_addr_base [DevUart] = 32'h1000_2000;
     assign cfg_device_addr_mask [DevUart] = ~32'h0000_0FFF;
+    assign cfg_device_addr_base [DevI2c] = 32'h1000_3000;
+    assign cfg_device_addr_mask [DevI2c] = ~32'h0000_0FFF;
 
     // interrupt lines (clint / plic -> core_top -> csr)
     logic timer_irq;
@@ -91,6 +97,7 @@ module soc_top (
     logic gpio_irq;
     logic gptimer_irq;                               // timer_irq is the clint one
     logic uart_irq;
+    logic i2c_irq;
 
     bus #(
         .NrDevices (NrDevices),
@@ -214,7 +221,7 @@ module soc_top (
         .rdata_o (device_rdata [DevPlic]),
         .err_o (device_err [DevPlic]),
 
-        .irq_src_i ({irq_src_i, uart_irq, gptimer_irq, gpio_irq}), // id 4, 3, 2, 1
+        .irq_src_i ({i2c_irq, uart_irq, gptimer_irq, gpio_irq}), // id 4, 3, 2, 1
         .irq_external_o (external_irq)
     );
 
@@ -274,6 +281,27 @@ module soc_top (
         .rx_i (uart_rx_i),
         .tx_o (uart_tx_o),
         .irq_o (uart_irq)
+    );
+
+    i2c i2c0 (
+        .clk_i (clk_i),
+        .rst_i (rst_i),
+
+        .req_i (device_req [DevI2c]),
+        .we_i (device_we [DevI2c]),
+        .be_i (device_be [DevI2c]),
+        .addr_i (device_addr [DevI2c]),
+        .wdata_i (device_wdata [DevI2c]),
+
+        .rvalid_o (device_rvalid [DevI2c]),
+        .rdata_o (device_rdata [DevI2c]),
+        .err_o (device_err [DevI2c]),
+
+        .scl_i (i2c_scl_i),
+        .scl_oe_o (i2c_scl_oe_o),
+        .sda_i (i2c_sda_i),
+        .sda_oe_o (i2c_sda_oe_o),
+        .irq_o (i2c_irq)
     );
 
     assign device_rvalid [DevRam] = device_req [DevRam];

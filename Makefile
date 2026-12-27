@@ -30,7 +30,7 @@ TEST_BIN   = $(TEST_DIR)/test.bin
 # ==========================================
 # 執行規則 (Target Rules)
 # ==========================================
-.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp gpio gptimer uart
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp gpio gptimer uart i2c coremark
 
 # 預設輸入 make 時，同時編譯組語與 Verilog 硬體
 all: build_rv build_sim
@@ -147,7 +147,7 @@ trap: build_sim
 
 # 12. PLIC / 外部中斷測試
 #    (1) 單元測試 tb_plic.v
-#    (2) 全 SoC 測試 plic_test.S（--ext-irq：tb.cpp 用 x25 的 bit 1~4 模擬外設中斷線）
+#    (2) 全 SoC 測試 plic_test.S（--ext-irq：tb.cpp 用 x25 的 bit 1 驅動 GPIO 腳位 0）
 #    預期：兩個都印出 [PASS]
 PLIC_UNIT_DIR = obj_dir_plic_unit
 
@@ -183,7 +183,7 @@ $(TEST_DIR)/%.bin: $(TEST_DIR)/%.elf
 
 crun: build_sim $(TEST_DIR)/$(PROG).bin
 	mkdir -p log
-	./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/$(PROG).bin
+	./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/$(PROG).bin --halt-only
 	@echo "---- log/console.log ----"
 	@cat log/console.log
 
@@ -258,10 +258,46 @@ uart: build_sim
 	$(MAKE) crun PROG=uart_test
 	@grep -q "^PASS" log/console.log
 
+# 18. I2C 測試
+#    (1) 單元測試 tb_i2c.v：獨立的 slave 模型，檢查時序、ACK/NACK、重複 START、clock stretching
+#    (2) C 程式 i2c_test.c：讀寫 tb.cpp 模擬的記憶體晶片（位址 0x50），輪詢與中斷
+#    預期：兩個都印出 PASS
+I2C_UNIT_DIR = obj_dir_i2c_unit
+
+i2c: build_sim
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_i2c \
+		$(TEST_DIR)/tb_i2c.v -Mdir $(I2C_UNIT_DIR) > /dev/null
+	./$(I2C_UNIT_DIR)/Vtb_i2c | tee $(I2C_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(I2C_UNIT_DIR)/result.log
+	$(MAKE) crun PROG=i2c_test
+	@grep -q "^PASS" log/console.log
+
+# 19. CoreMark 跑分（裸機，2K performance run）
+#    make coremark                  -> 10 次迭代
+#    make coremark ITERATIONS=1     -> 快速驗證
+#    預期：5 組 CRC、Correct operation validated，最後是 CPI 與 CoreMark/MHz
+ITERATIONS   ?= 10
+CM_MAX_CYCLE ?= 200000000
+CM_DIR        = ./coremark
+CM_SRCS       = $(addprefix $(CM_DIR)/, core_list_join.c core_main.c core_matrix.c core_state.c core_util.c core_portme.c)
+CM_FLAGS      = -march=rv32im_zicsr -mabi=ilp32 -O2 -fno-common -funroll-loops -finline-functions
+CM_LINK       = -nostdlib -nostartfiles -ffreestanding -T $(TEST_DIR)/link.ld -Wl,--no-warn-rwx-segments
+
+coremark: build_sim
+	$(RV_GCC) $(CM_FLAGS) $(CM_LINK) -I$(CM_DIR) -I$(TEST_DIR) \
+		-DITERATIONS=$(ITERATIONS) -DPERFORMANCE_RUN=1 -DFLAGS_STR='"$(CM_FLAGS)"' \
+		-o $(CM_DIR)/coremark.elf $(C_RT_SRCS) $(CM_SRCS) -lgcc
+	$(RV_OBJDUMP) -d $(CM_DIR)/coremark.elf > $(CM_DIR)/coremark.dump
+	$(RV_OBJCOPY) -O binary $(CM_DIR)/coremark.elf $(CM_DIR)/coremark.bin
+	mkdir -p log
+	./obj_dir/V$(TOP_MODULE) $(CM_DIR)/coremark.bin --halt-only --no-trace --max-cycles=$(CM_MAX_CYCLE)
+	@grep -q "^Correct operation validated" log/console.log
+
 # 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
 clean:
-	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit obj_dir_gpio_unit obj_dir_gptimer_unit obj_dir_uart_unit
+	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit obj_dir_gpio_unit obj_dir_gptimer_unit obj_dir_uart_unit obj_dir_i2c_unit
 	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump
+	rm -f coremark/*.elf coremark/*.bin coremark/*.dump
 	rm -f wave.vcd
 	rm -rf isa_build
 	

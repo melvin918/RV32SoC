@@ -2,7 +2,7 @@
 #   source 1 = gpio : s9(x25) bit 1 drives pin 0 (tb.cpp --ext-irq)
 #   source 2 = timer: one shot with PERIOD = 0, fires when CTRL = 7 is written
 #   source 3 = uart : IE = 1 -> "ready to send" interrupt, fires at once
-#   source 4        : s9 bit 4 = interrupt line (tb.cpp --ext-irq)
+#   source 4 = i2c  : IE = 1, a STOP command -> DONE interrupt
 #   gp(x3) = current case; x27 = 1 pass, x26 = 1 done
 #   handler: s4 = last mcause, tp = trap count, a6 = log (4 bits per trap)
 #     log value: 1 ~ 4 = external source id, 0xA = software, 0xB = timer
@@ -98,15 +98,30 @@ _start:
   li tp, 0
   li t0, 0x1C
   sw t0, 0(s6)
-  li s9, 0x12            # source 1 (disabled), 4 (priority 0)
+  li t0, 0x10003000      # source 4 (priority 0): i2c, DONE after a STOP command
+  li t1, 3
+  sw t1, 16(t0)          # DIV
+  li t1, 1
+  sw t1, 12(t0)          # IE
+  li t1, 2
+  sw t1, 4(t0)           # CMD = STOP
+  li s9, 0x2             # source 1 (disabled)
+  NOP16
   NOP16
   CHECK(5, tp, 0)
+  li t0, 0x0C001000      # source 4 is pending, only its priority keeps it quiet
+  lw t0, 0(t0)
+  andi t0, t0, 0x10
+  CHECK(5, t0, 0x10)
   li s9, 0
   csrci mstatus, 8
   NOP4                   # pin 0 is low now: clear the latched gpio IP
   li t0, 0x10000010
   li t1, 1
   sw t1, 0(t0)
+  li t0, 0x10003000      # i2c: clear DONE
+  li t1, 4
+  sw t1, 8(t0)
   li t0, 0x1E            # drain what is still pending in the plic
   sw t0, 0(s6)
   li t0, 1
