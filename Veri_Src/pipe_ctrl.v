@@ -7,6 +7,9 @@ module pipe_ctrl (
     //from soc_top (instruction not ready: icache miss or slow memory)
     input wire stall_if_i,
 
+    //from soc_top (load / store in MEM not finished: dcache miss or slow memory)
+    input wire stall_mem_i,
+
     //flush from id
     input wire stall_id_i,  // load hazard
 
@@ -35,6 +38,10 @@ module pipe_ctrl (
         // trap / mret : the stalled inst is flushed anyway
         else if (trap_flush_i == 1'b1)
             stall_o = 6'b000000;
+
+        // freeze everything. MEM is the oldest one waiting, so it comes before ID / EXE
+        else if (stall_mem_i == 1'b1)
+            stall_o = 6'b111111;
 
         // stall pc, IF_ID, ID_EXE,
         else if (stall_id_i == 1'b1) 

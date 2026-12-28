@@ -5,6 +5,8 @@ module soc_top #(
   parameter REBOOT_ADDR = 32'h0000_0000,       // first pc after reset, `ROM_BASE = boot rom
   parameter int ICACHE_EN = 0,                  // 1 = 4 KiB instruction cache
   parameter int IMEM_LATENCY = 0,              // extra clk before the RAM answers a fetch
+  parameter int DCACHE_EN = 0,                  // 1 = 4 KiB write-back data cache
+  parameter int DMEM_LATENCY = 0,              // extra clk before the RAM finishes a load / store
   parameter string BootFile = ""               // boot rom image, one 32-bit hex word per line
 )(
 
@@ -84,11 +86,23 @@ module soc_top #(
     logic icache_inval;
     logic ram_fetch;                                 // IF wants an instruction from RAM
 
-    // instruction side of the RAM (icache or IF -> imem_delay -> dpram)
+    // instruction side of the RAM (icache or IF -> mem_delay -> dpram)
     logic imem_req;
     logic [`ADDR_WIDTH-1:0] imem_addr;
     logic imem_rvalid;
     logic [`DATA_WIDTH-1:0] imem_rdata;
+
+    // data side (core -> dcache or directly -> bus)
+    logic data_req;
+    logic data_we;
+    logic [`DATA_WIDTH/8-1:0] data_be;
+    logic [`ADDR_WIDTH-1:0] data_addr;
+    logic [`DATA_WIDTH-1:0] data_wdata;
+    logic [`DATA_WIDTH-1:0] data_rdata;
+    logic data_err;
+    logic data_stall;
+    logic dcache_clean;
+    logic dcache_clean_done;
 
     assign cfg_device_addr_base [DevRam] = `MEM_OFFSET;      
     assign cfg_device_addr_mask [DevRam] = ~(MemSize - 1);   
@@ -142,7 +156,7 @@ module soc_top #(
         end
     endgenerate
 
-    imem_delay #(
+    mem_delay #(
         .Latency (IMEM_LATENCY),
         .BurstBytes ((ICACHE_EN != 0) ? 16 : 4)
     ) imem_delay0 (
@@ -151,6 +165,60 @@ module soc_top #(
         .req_i (imem_req),
         .addr_i (imem_addr),
         .rvalid_o (imem_rvalid)
+    );
+
+    generate
+        if (DCACHE_EN != 0) begin : gen_dcache
+            dcache dcache0 (
+                .clk_i (clk_i),
+                .rst_i (rst_i),
+
+                .req_i (data_req),
+                .we_i (data_we),
+                .be_i (data_be),
+                .addr_i (data_addr),
+                .wdata_i (data_wdata),
+                .rdata_o (data_rdata),
+                .err_o (data_err),
+                .stall_o (data_stall),
+
+                .clean_i (dcache_clean),
+                .clean_done_o (dcache_clean_done),
+
+                .mem_req_o (host_req [HostCore]),
+                .mem_we_o (host_we [HostCore]),
+                .mem_be_o (host_be [HostCore]),
+                .mem_addr_o (host_addr [HostCore]),
+                .mem_wdata_o (host_wdata [HostCore]),
+                .mem_rvalid_i (host_rvalid [HostCore]),
+                .mem_rdata_i (host_rdata [HostCore]),
+                .mem_err_i (host_err [HostCore])
+            );
+        end
+        else begin : gen_no_dcache
+            assign host_req [HostCore] = data_req;
+            assign host_we [HostCore] = data_we;
+            assign host_be [HostCore] = data_be;
+            assign host_addr [HostCore] = data_addr;
+            assign host_wdata [HostCore] = data_wdata;
+            assign data_rdata = host_rdata [HostCore];
+            assign data_err = host_err [HostCore];
+            // only the RAM can be slow, the other devices answer at once
+            assign data_stall = device_req [DevRam] && !device_rvalid [DevRam];
+            assign dcache_clean_done = 1'b1;
+        end
+    endgenerate
+
+    mem_delay #(
+        .Latency (DMEM_LATENCY),
+        .BurstBytes ((DCACHE_EN != 0) ? 16 : 4),
+        .Restart ((DCACHE_EN != 0) ? 0 : 1)
+    ) dmem_delay0 (
+        .clk_i (clk_i),
+        .rst_i (rst_i),
+        .req_i (device_req [DevRam]),
+        .addr_i (device_addr [DevRam]),
+        .rvalid_o (device_rvalid [DevRam])
     );
 
     // interrupt lines (clint / plic -> core_top -> csr)
@@ -210,16 +278,19 @@ module soc_top #(
         .instr_addr_o (instr_addr),
         .instr_rdata_i (instr_rdata),
         .instr_stall_i (instr_stall),
+        .data_stall_i (data_stall),
+        .dcache_clean_o (dcache_clean),
+        .dcache_clean_done_i (dcache_clean_done),
         .instr_kill_o (instr_kill),
         .icache_inval_o (icache_inval),
 
-        .data_req_o (host_req [HostCore]),
-        .data_we_o (host_we [HostCore]),
-        .data_be_o (host_be [HostCore]),
-        .data_addr_o (host_addr [HostCore]),
-        .data_wdata_o (host_wdata [HostCore]),
-        .data_rdata_i (host_rdata [HostCore]),
-        .data_err_i (host_err [HostCore])
+        .data_req_o (data_req),
+        .data_we_o (data_we),
+        .data_be_o (data_be),
+        .data_addr_o (data_addr),
+        .data_wdata_o (data_wdata),
+        .data_rdata_i (data_rdata),
+        .data_err_i (data_err)
     );
 
     dpram #(
@@ -233,7 +304,7 @@ module soc_top #(
         .pc_i (imem_addr),
         .inst_o (imem_rdata),
 
-        .we_i (device_req [DevRam] & device_we [DevRam]),
+        .we_i (device_rvalid [DevRam] & device_we [DevRam]),
         .addr_i (device_addr [DevRam]),
         .w_data_i (device_wdata [DevRam]),
         .r_data_o (device_rdata [DevRam])
@@ -391,7 +462,6 @@ module soc_top #(
         .err_o (device_err [DevRom])
     );
 
-    assign device_rvalid [DevRam] = device_req [DevRam];
     assign device_err [DevRam] = 1'b0;
 
 endmodule

@@ -27,25 +27,27 @@ TEST_S     = $(TEST_DIR)/test.S
 TEST_ELF   = $(TEST_DIR)/test.elf
 TEST_BIN   = $(TEST_DIR)/test.bin
 
-# 指令記憶體組態，任何測試都可以加，例如：make isa ICACHE=1 IMEM_LATENCY=10
-#   ICACHE       = 1：使用 4 KiB I-Cache
-#   IMEM_LATENCY = n：RAM 多等 n 個 clk 才送出指令
-# 預設（0 / 0）時序和沒有快取時相同；其他組態各有自己的編譯目錄
+# 記憶體組態，任何測試都可以加，例如：make isa ICACHE=1 DCACHE=1 IMEM_LATENCY=10 DMEM_LATENCY=10
+#   ICACHE / DCACHE = 1：使用 4 KiB I-Cache / D-Cache
+#   IMEM_LATENCY / DMEM_LATENCY = n：RAM 取指 / 讀寫資料多等 n 個 clk
+# 預設（全部 0）時序和沒有快取時相同；其他組態各有自己的編譯目錄
 ICACHE       ?= 0
+DCACHE       ?= 0
 IMEM_LATENCY ?= 0
-ifeq ($(ICACHE)$(IMEM_LATENCY),00)
+DMEM_LATENCY ?= 0
+ifeq ($(ICACHE)$(DCACHE)$(IMEM_LATENCY)$(DMEM_LATENCY),0000)
 SIM_DIR = obj_dir
 else
-SIM_DIR = obj_dir_ic$(ICACHE)_lat$(IMEM_LATENCY)
+SIM_DIR = obj_dir_ic$(ICACHE)_dc$(DCACHE)_lat$(IMEM_LATENCY)_$(DMEM_LATENCY)
 endif
-SIM_CFG = -GICACHE_EN=$(ICACHE) -GIMEM_LATENCY=$(IMEM_LATENCY)
-export ICACHE IMEM_LATENCY
+SIM_CFG = -GICACHE_EN=$(ICACHE) -GDCACHE_EN=$(DCACHE) -GIMEM_LATENCY=$(IMEM_LATENCY) -GDMEM_LATENCY=$(DMEM_LATENCY)
+export ICACHE DCACHE IMEM_LATENCY DMEM_LATENCY
 export SIM = ./$(SIM_DIR)/V$(TOP_MODULE)
 
 # ==========================================
 # 執行規則 (Target Rules)
 # ==========================================
-.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp gpio gptimer uart i2c coremark bootrom icache icache_bench
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp gpio gptimer uart i2c coremark bootrom icache dcache cache_bench
 
 # 預設輸入 make 時，同時編譯組語與 Verilog 硬體
 all: build_rv build_sim
@@ -343,7 +345,6 @@ bootrom: $(TEST_DIR)/bootrom.hex $(TEST_DIR)/helloworld.bin
 #    (1) 單元測試 tb_icache.v：命中、補行、換行、補行途中換 PC 或 fence.i，隨機比對
 #    (2) 全 SoC 測試 icache_test.S（ICACHE=1、IMEM_LATENCY=10）
 #    預期：兩個都印出 [PASS]
-#    make icache_bench：CoreMark 在 4 種組態下的比較（各 1 次迭代）
 ICACHE_UNIT_DIR = obj_dir_icache_unit
 
 icache:
@@ -359,17 +360,39 @@ icache_soc: build_sim
 	$(RV_OBJCOPY) -O binary $(TEST_DIR)/icache_test.elf $(TEST_DIR)/icache_test.bin
 	$(RV_OBJDUMP) -d $(TEST_DIR)/icache_test.elf > $(TEST_DIR)/icache_test.dump
 	mkdir -p log
-	./$(SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/icache_test.bin
+	./$(SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/icache_test.bin --max-cycles=200000
 
-icache_bench:
-	@for c in "0 0" "0 10" "1 0" "1 10"; do set -- $$c; \
-		$(MAKE) coremark ITERATIONS=1 ICACHE=$$1 IMEM_LATENCY=$$2 > log/bench.log 2>&1 || { tail -5 log/bench.log; exit 1; }; \
-		echo "ICACHE=$$1 IMEM_LATENCY=$$2 : $$(grep -E '^(Total ticks  |CPI|CoreMark / MHz)' log/console.log | tr -s ' ' | tr '\n' ' ')"; \
+# 22. D-Cache 測試
+#    (1) 單元測試 tb_dcache.v：命中、寫回、byte 寫入、MMIO 旁路、fence.i、等待途中被取消，隨機比對
+#    (2) 全 SoC 測試 dcache_test.S（I / D-Cache 都開、延遲 10）
+#    預期：兩個都印出 [PASS]
+DCACHE_UNIT_DIR = obj_dir_dcache_unit
+
+dcache:
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_dcache \
+		$(TEST_DIR)/tb_dcache.v -Mdir $(DCACHE_UNIT_DIR) > /dev/null
+	./$(DCACHE_UNIT_DIR)/Vtb_dcache | tee $(DCACHE_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(DCACHE_UNIT_DIR)/result.log
+	$(MAKE) dcache_soc ICACHE=1 DCACHE=1 IMEM_LATENCY=10 DMEM_LATENCY=10
+
+.PHONY: dcache_soc
+dcache_soc: build_sim
+	$(RV_GCC) $(BP_ARCH) -o $(TEST_DIR)/dcache_test.elf $(TEST_DIR)/dcache_test.S
+	$(RV_OBJCOPY) -O binary $(TEST_DIR)/dcache_test.elf $(TEST_DIR)/dcache_test.bin
+	$(RV_OBJDUMP) -d $(TEST_DIR)/dcache_test.elf > $(TEST_DIR)/dcache_test.dump
+	mkdir -p log
+	./$(SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/dcache_test.bin --max-cycles=200000
+
+# 23. 快取效能比較：CoreMark 在 5 種組態下各跑 1 次迭代（參數順序：ICACHE DCACHE 延遲）
+cache_bench:
+	@for c in "0 0 0" "1 1 0" "0 0 10" "1 0 10" "1 1 10"; do set -- $$c; \
+		$(MAKE) coremark ITERATIONS=1 ICACHE=$$1 DCACHE=$$2 IMEM_LATENCY=$$3 DMEM_LATENCY=$$3 > log/bench.log 2>&1 || { tail -5 log/bench.log; exit 1; }; \
+		echo "ICACHE=$$1 DCACHE=$$2 LATENCY=$$3 : $$(grep -E '^(Total ticks  |CPI|CoreMark / MHz)' log/console.log | tr -s ' ' | sort -u | tr '\n' ' ')"; \
 	done
 
 # 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
 clean:
-	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit obj_dir_gpio_unit obj_dir_gptimer_unit obj_dir_uart_unit obj_dir_i2c_unit obj_dir_bootrom_unit obj_dir_icache_unit obj_dir_bootrom obj_dir_ic?_lat*
+	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit obj_dir_gpio_unit obj_dir_gptimer_unit obj_dir_uart_unit obj_dir_i2c_unit obj_dir_bootrom_unit obj_dir_icache_unit obj_dir_dcache_unit obj_dir_bootrom obj_dir_ic?_*
 	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump $(TEST_DIR)/*.hex
 	rm -f coremark/*.elf coremark/*.bin coremark/*.dump
 	rm -f wave.vcd

@@ -22,6 +22,10 @@ module core_top #(
 
     input wire [`DATA_WIDTH-1:0] data_rdata_i,
     input wire data_err_i,
+    input wire data_stall_i,       //load / store in MEM is not finished
+
+    output wire dcache_clean_o,    //fence.i in EXE: write dirty lines back
+    input wire dcache_clean_done_i,
 
     output wire data_req_o,
     output wire data_we_o,
@@ -242,6 +246,10 @@ module core_top #(
     assign instr_kill_o = (exe_redirect_en_o == 1'b1) || (int_flush_o == 1'b1);
     //fence.i runs as jal x0,+4. In EXE every older store is in MEM or done, so the refetch sees it
     assign icache_inval_o = (id_exe_inst_valid_o == 1'b1) && (id_exe_inst_o == `JAL_NEXT);
+    //fence.i stays in EXE until the dcache has written every dirty line back
+    wire fence_i_wait;
+    assign dcache_clean_o = (icache_inval_o == 1'b1) && (int_flush_o == 1'b0);
+    assign fence_i_wait = (icache_inval_o == 1'b1) && (dcache_clean_done_i == 1'b0);
     //no request for a killed inst: reading a device may have side effects
     assign data_req_o = (mem_mem_req_o == 1'b1) && (int_trap_enter_o == 1'b0);
     assign data_be_o = 4'hF;
@@ -283,8 +291,8 @@ module core_top #(
         .pred_taken_o(bp_pred_taken),
         .pred_target_o(bp_pred_target),
 
-        //update (EXE), not for an inst killed by a trap
-        .upd_en_i((exe_bp_upd_en_o == 1'b1) && (int_flush_o == 1'b0)),
+        //update (EXE), not for an inst killed by a trap, only once if EXE is held
+        .upd_en_i((exe_bp_upd_en_o == 1'b1) && (int_flush_o == 1'b0) && (ctrl_stall_o[3] == `NOSTOP)),
         .upd_pc_i(id_exe_inst_addr_o),
         .upd_taken_i(exe_jump_en_o),
         .upd_target_i(exe_jump_addr_o)
@@ -293,8 +301,9 @@ module core_top #(
     pipe_ctrl pipe_ctrl0(
         .rst_i(rst_i),
         .stall_if_i(instr_stall_i), 
+        .stall_mem_i(data_stall_i),
         .stall_id_i(id_stall_o), 
-        .stall_exe_i(exe_stall_o),
+        .stall_exe_i((exe_stall_o == 1'b1) || (fence_i_wait == 1'b1)),
         .jump_en_i(exe_redirect_en_o),
         .jump_addr_i(exe_redirect_addr_o),
         .trap_flush_i(int_flush_o),

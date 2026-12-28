@@ -13,6 +13,7 @@
 | 分支預測 | CoreMark 速度提升 **14.08%** |
 | 中斷與例外 | 3 種中斷、9 種同步例外，精確中斷 |
 | 周邊 | GPIO、Timer、UART、I2C，全部經由 PLIC 產生中斷 |
+| 記憶體階層 | Boot ROM、4 KiB I-Cache、4 KiB D-Cache；記憶體延遲 10 clk 時，CoreMark 快 **9.5 倍**（[比較](#效能快取的效果)） |
 
 ## 專題內容
 
@@ -24,7 +25,9 @@
 
 成效：CoreMark 的 CPI 由 1.270 降到 1.114，速度提升 **14.08%**（[詳細數據](#效能分支預測的效果)）。
 
-### 期末：中斷控制器與周邊
+### 期末：中斷控制器、周邊與記憶體階層
+
+**中斷控制器與周邊**
 
 | 模組 | 功能 | 檔案 | 測試 |
 |---|---|---|---|
@@ -41,6 +44,18 @@
 → 讀 claim 得知是誰 → 處理並清除周邊的中斷 → 寫 complete → mret 返回
 ```
 
+**記憶體階層**
+
+| 模組 | 功能 | 檔案 | 測試 |
+|---|---|---|---|
+| **Boot ROM** | 4 KiB 唯讀開機記憶體；寫入觸發 Store Access Fault；開機程式檢查後跳到 RAM | [`boot_rom.v`](Veri_Src/boot_rom.v) | `make bootrom` |
+| **I-Cache** | 4 KiB、16-byte line、Direct-Mapped；命中不多花 clk，補行途中可處理分支修正與中斷 | [`icache.v`](Veri_Src/icache.v) | `make icache` |
+| **D-Cache** | 4 KiB、16-byte line、Direct-Mapped、Write-Back + Write-Allocate；MMIO 不快取 | [`dcache.v`](Veri_Src/dcache.v) | `make dcache` |
+
+`fence.i` 會先把 D-Cache 的 dirty line 寫回 RAM，再清除 I-Cache，讓修改過的程式碼正確生效。
+
+成效：記憶體延遲 10 clk 時，CoreMark 的 CPI 由 11.53 降到 1.21（[詳細數據](#效能快取的效果)）。快取是可選的，預設關閉。
+
 ## 系統架構
 
 ```mermaid
@@ -55,8 +70,13 @@ flowchart TB
     end
     RAM["RAM 2 MiB"]
     BUS{{"Bus"}}
-    RAM -->|instructions| CPU
-    CPU <-->|load / store| BUS
+    ROM["Boot ROM 4 KiB"]
+    IC["I-Cache 4 KiB<br/>(optional)"]
+    DC["D-Cache 4 KiB<br/>(optional)"]
+    RAM -->|instructions| IC --> CPU
+    ROM -->|instructions| CPU
+    CPU <-->|load / store| DC <--> BUS
+    BUS <--> ROM
     BUS <--> RAM
     BUS <--> CONSOLE["Console"]
     BUS <--> CLINT
@@ -97,7 +117,13 @@ flowchart TB
 
 **分支預測**：在 IF 用 64 項 BTB 與 2-bit BHT 預測下一個 PC，在 EXE 檢查「方向」與「目的地」，猜錯才清掉 IF、ID。`fence.i` 需要靠清除管線來重新取指令，所以刻意不讓預測器學習它，避免清除動作被「猜對」而省略。
 
-**I-Cache（可選，預設關閉）**：4 KiB、Direct-Mapped、每條 line 16 bytes，命中時不多花 clk。補行途中若遇到分支修正、中斷或 `fence.i`，都不會留下錯誤的指令。`make isa ICACHE=1 IMEM_LATENCY=10` 可在開啟快取、記憶體多等 10 個 clk 的組態下執行測試，其他目標也能加這兩個參數。
+**快取（可選，預設關閉）**：I-Cache miss 只停住取指；D-Cache miss 凍結整條管線，`minstret` 不會重複計數。D-Cache 只快取 RAM，周邊暫存器一律直接存取。等待途中若發生中斷，還沒完成的 store 不會寫入，返回後重新執行。
+
+任何測試都可以指定記憶體組態，例如：
+
+```bash
+make isa ICACHE=1 DCACHE=1 IMEM_LATENCY=10 DMEM_LATENCY=10
+```
 
 **精確中斷**：中斷與例外都統一在 MEM 決定：較早的指令全部做完，出錯的指令和後面的指令不留下任何作用。被中斷取消的 load 也不會送出 bus 請求，因此讀取 PLIC claim 這類有副作用的暫存器時，不會遺失中斷。
 
@@ -184,11 +210,28 @@ Note: seconds above use a nominal 10000 Hz clock (simulation);
 
 </details>
 
+## 效能：快取的效果
+
+CoreMark 1 次迭代（`make cache_bench`）。「延遲」是模擬較慢的主記憶體：取指與讀寫資料時，RAM 多等的 clk 數。
+
+| 組態 | 延遲 | Total Cycles | CPI | CoreMark / MHz |
+|---|---|---|---|---|
+| 沒有快取（預設） | 0 | 322,515 | 1.113 | 3.100 |
+| I + D Cache | 0 | 331,518 | 1.144 | 3.016 |
+| 沒有快取 | 10 | 3,337,718 | 11.525 | 0.299 |
+| 只有 I-Cache | 10 | 1,041,152 | 3.595 | 0.960 |
+| **I + D Cache** | 10 | **349,754** | **1.207** | **2.859** |
+
+- 延遲 10 時，I + D Cache 比沒有快取快約 **9.5 倍**。
+- 延遲 0 時快取反而慢 2.8%，因為 RAM 本來就能當拍回應，快取只多了 miss 的補行時間。
+- 這是模擬的延遲模型：沒有快取時，每次存取都要等滿延遲；快取補行時只有第一個 word 要等。
+
 ## 限制與未來方向
 
 - **還沒有在 FPGA 上合成或執行**，下一步是量測最高時脈。
 - 乘除法目前是單一 clk 的組合電路，RAM 也是同一個 clk 讀出；要提高時脈，需要改成多個 clk。
-- 只有 M-mode，沒有 PMP、虛擬記憶體與快取；`wfi` 當作 `nop` 執行。
+- 只有 M-mode，沒有 PMP 與虛擬記憶體；`wfi` 當作 `nop` 執行。
+- 快取是 Direct-Mapped，miss 時不能處理其他存取；檢查精確 clk 數的測試（`csr`、`clint`、`uart`、`gptimer`）只在預設組態執行。
 - UART 沒有 FIFO；I2C 不支援多個 master，也沒有 timeout。
 
 ## 快速開始
@@ -275,7 +318,8 @@ int main(void)
 | `make bp` | 分支預測 |
 | `make gpio` / `make gptimer` / `make uart` / `make i2c` | 周邊：單元測試 + C 程式 |
 | `make bootrom` | Boot ROM：單元測試 + 從 ROM 開機、防寫、跳到 RAM |
-| `make icache` / `make icache_bench` | I-Cache：單元測試 + 全 SoC 測試 / CoreMark 在 4 種組態下的比較 |
+| `make icache` / `make dcache` | 快取：單元測試 + 全 SoC 測試 |
+| `make cache_bench` | CoreMark 在 5 種快取 / 延遲組態下的比較 |
 | `make hello` / `make ctest` | C 執行環境與 console |
 | `make timer` | 用 CLINT 做計時器中斷的 C 示範（不是 `timer.v` 的測試） |
 | `make coremark` | CoreMark 跑分 |
@@ -312,8 +356,9 @@ Veri_Src/          RTL
   core_top.v         CPU 頂層
   if_*, id*, exe*, mem*   管線各階段與管線暫存器
   branch_predict.v   BTB + BHT
-  icache.v           I-Cache
-  imem_delay.v       模擬較慢的指令記憶體
+  boot_rom.v         Boot ROM
+  icache.v, dcache.v I-Cache、D-Cache
+  mem_delay.v        模擬較慢的主記憶體
   pipe_ctrl.v        stall / flush
   interrupt_ctrl.v   決定要不要進入 trap中斷
   csr.v              CSR
