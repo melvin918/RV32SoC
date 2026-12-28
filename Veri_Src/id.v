@@ -138,8 +138,10 @@ module id(
         .wdata_o()
     );
 
-    //pc outside RAM : the fetched word is meaningless
-    wire except_inst_fault = (inst_addr_i >= `MEM_SIZE);
+    //pc outside RAM and boot rom : the fetched word is meaningless
+    wire pc_in_ram = (inst_addr_i < `MEM_SIZE);
+    wire pc_in_rom = ((inst_addr_i & ~(`ROM_SIZE - 1)) == `ROM_BASE);
+    wire except_inst_fault = (pc_in_ram == 1'b0) && (pc_in_rom == 1'b0);
 
     //legal encoding or not (RV32IM + Zicsr)
     wire [6:0] funct7 = inst_i[31:25];

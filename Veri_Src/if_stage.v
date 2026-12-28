@@ -1,6 +1,8 @@
 `include "defines.v"
 
-module if_stage (
+module if_stage #(
+    parameter REBOOT_ADDR = 32'h0000_0000      //first pc after reset
+)(
 
     input wire clk_i,
     input wire rst_i,
@@ -23,7 +25,9 @@ module if_stage (
     
     assign inst_o = inst_i;
 
-    pc_reg pc_reg0(
+    pc_reg #(
+        .REBOOT_ADDR(REBOOT_ADDR)
+    ) pc_reg0(
         .clk_i(clk_i),
         .rst_i(rst_i),
 

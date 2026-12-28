@@ -30,7 +30,7 @@ TEST_BIN   = $(TEST_DIR)/test.bin
 # ==========================================
 # 執行規則 (Target Rules)
 # ==========================================
-.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp gpio gptimer uart i2c coremark
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp gpio gptimer uart i2c coremark bootrom
 
 # 預設輸入 make 時，同時編譯組語與 Verilog 硬體
 all: build_rv build_sim
@@ -293,10 +293,40 @@ coremark: build_sim
 	./obj_dir/V$(TOP_MODULE) $(CM_DIR)/coremark.bin --halt-only --no-trace --max-cycles=$(CM_MAX_CYCLE)
 	@grep -q "^Correct operation validated" log/console.log
 
+# 20. Boot ROM 測試
+#    (1) 單元測試 tb_boot_rom.v：兩個讀取埠、位址轉換、寫入報錯
+#    (2) 從 Boot ROM 開機（PC = 0x2000_0000）：bootrom.c 印訊息、測 UART、測防寫，
+#        再跳到 RAM 執行 helloworld.c。另外編譯一份模擬器，不影響其他測試的 obj_dir
+#    預期：[PASS]、[boot] 訊息、最後是 helloworld 的 PASS
+BOOT_UNIT_DIR = obj_dir_bootrom_unit
+BOOT_SIM_DIR  = obj_dir_bootrom
+BOOT_ARCH     = -march=rv32im_zicsr_zifencei -mabi=ilp32 -nostdlib -nostartfiles -ffreestanding
+BOOT_SRCS     = $(TEST_DIR)/bootrom_start.S $(TEST_DIR)/bootrom.c $(TEST_DIR)/kprintf.c
+
+$(TEST_DIR)/bootrom.hex: $(BOOT_SRCS) $(TEST_DIR)/bootrom.ld $(C_HDRS)
+	$(RV_GCC) $(BOOT_ARCH) -Os -Wall -Wextra -T $(TEST_DIR)/bootrom.ld -Wl,--no-warn-rwx-segments \
+		-o $(TEST_DIR)/bootrom.elf $(BOOT_SRCS)
+	$(RV_OBJDUMP) -d $(TEST_DIR)/bootrom.elf > $(TEST_DIR)/bootrom.dump
+	$(RV_OBJCOPY) -O binary $(TEST_DIR)/bootrom.elf $(TEST_DIR)/bootrom.bin
+	od -An -v -tx4 -w4 $(TEST_DIR)/bootrom.bin | tr -d ' ' > $@
+
+bootrom: $(TEST_DIR)/bootrom.hex $(TEST_DIR)/helloworld.bin
+	@mkdir -p $(BOOT_UNIT_DIR) log
+	awk 'BEGIN { for (i = 0; i < 1000; i++) printf "a%07x\n", (i * 98765) % 268435456 }' > $(BOOT_UNIT_DIR)/pattern.hex
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_boot_rom \
+		$(TEST_DIR)/tb_boot_rom.v -Mdir $(BOOT_UNIT_DIR) > /dev/null
+	./$(BOOT_UNIT_DIR)/Vtb_boot_rom | tee $(BOOT_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(BOOT_UNIT_DIR)/result.log
+	$(VERILATOR) -Wno-fatal -I$(V_SRC_DIR) --cc --top-module $(TOP_MODULE) $(V_TOP) --exe $(TB_CPP) --trace --build \
+		-GREBOOT_ADDR=536870912 -GBootFile='"$(TEST_DIR)/bootrom.hex"' -Mdir $(BOOT_SIM_DIR)
+	./$(BOOT_SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/helloworld.bin --halt-only
+	@grep -q "^\[boot\] jump to RAM" log/console.log
+	@grep -q "^PASS" log/console.log
+
 # 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
 clean:
-	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit obj_dir_gpio_unit obj_dir_gptimer_unit obj_dir_uart_unit obj_dir_i2c_unit
-	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump
+	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit obj_dir_gpio_unit obj_dir_gptimer_unit obj_dir_uart_unit obj_dir_i2c_unit obj_dir_bootrom_unit obj_dir_bootrom
+	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump $(TEST_DIR)/*.hex
 	rm -f coremark/*.elf coremark/*.bin coremark/*.dump
 	rm -f wave.vcd
 	rm -rf isa_build

@@ -1,6 +1,8 @@
 `include "defines.v"
 
-module pc_reg (
+module pc_reg #(
+    parameter REBOOT_ADDR = 32'h0000_0000      //first pc after reset
+)(
 
     input wire clk_i,
     input wire rst_i,
@@ -26,7 +28,7 @@ module pc_reg (
 
     always @(posedge clk_i) begin
         if (ce_o == 1'b0)
-            pc_o <= 32'b0;
+            pc_o <= REBOOT_ADDR;
         else if (stall_i[0]==`STOP)
             pc_o <= pc_o;
         else if (flush_jump_i == 1'b1)

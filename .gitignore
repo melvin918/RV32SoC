@@ -6,6 +6,7 @@ log/
 *.elf
 *.bin
 *.dump
+*.hex
 *.bak
 riscv-tests/
 riscv-tests/

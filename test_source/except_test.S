@@ -178,6 +178,43 @@ _start:
   li t2, 4
   bne s4, t2, fail
 
+  # 38-40: the boot rom refuses sw / sh / sb, and nothing reaches RAM address 0
+  li tp, 0
+  lw s7, 0(x0)
+  li s9, 0x20000000
+1: sw x0, 0(s9)
+  EXPECT(38, 7, 1b, 0x20000000)
+1: sh x0, 2(s9)
+  EXPECT(39, 7, 1b, 0x20000002)
+1: sb x0, 1(s9)
+  EXPECT(40, 7, 1b, 0x20000001)
+  li gp, 41
+  lw t1, 0(x0)
+  bne t1, s7, fail
+
+  # 42-43: one word before / after the boot rom is still a fetch fault
+  li gp, 42
+  li t0, 0x1FFFFFFC
+  la s8, 1f
+  jr t0
+1:
+  li t2, 1
+  bne tp, t2, fail
+  bne s4, t2, fail
+  bne s5, t0, fail
+  li tp, 0
+  li gp, 43
+  li t0, 0x20001000
+  la s8, 1f
+  jr t0
+1:
+  li s8, 0
+  li t2, 1
+  bne tp, t2, fail
+  bne s4, t2, fail
+  bne s5, t0, fail
+  li tp, 0
+
   li s11, 1              # pass
 fail:
   li s10, 1              # done

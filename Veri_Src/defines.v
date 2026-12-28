@@ -3,6 +3,8 @@
 `define MEM_SIZE 32'h200000
 `define MEM_OFFSET 32'h0
 `define PART_ADDR_WIDTH 21
+`define ROM_BASE 32'h2000_0000      //boot rom
+`define ROM_SIZE 32'h1000           //power of 2
 
 `define R_NUM 32
 `define RDATA_WIDTH 32

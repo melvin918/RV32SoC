@@ -1,7 +1,10 @@
 `include "defines.v"
 
 
-module soc_top (
+module soc_top #(
+  parameter REBOOT_ADDR = 32'h0000_0000,       // first pc after reset, `ROM_BASE = boot rom
+  parameter string BootFile = ""               // boot rom image, one 32-bit hex word per line
+)(
 
   input logic clk_i,
   input logic rst_i,
@@ -25,7 +28,7 @@ module soc_top (
 
 );
     
-    localparam NrDevices = 8;
+    localparam NrDevices = 9;
     localparam DevConsole = 1;
     localparam DevClint = 2;
     localparam DevPlic = 3;
@@ -33,6 +36,7 @@ module soc_top (
     localparam DevTimer = 5;
     localparam DevUart = 6;
     localparam DevI2c = 7;
+    localparam DevRom = 8;
     localparam NrIrqSources = 4;
     localparam NrGpioPins = 8;
     localparam NrHosts = 1;
@@ -70,6 +74,9 @@ module soc_top (
     logic instr_ce;
     logic [`ADDR_WIDTH-1:0] instr_addr;
     logic [`DATA_WIDTH-1:0] instr_rdata;
+    logic [`DATA_WIDTH-1:0] ram_instr_rdata;
+    logic [`DATA_WIDTH-1:0] rom_instr_rdata;
+    logic instr_sel_rom;                             // 1 = pc is in the boot rom
 
     assign cfg_device_addr_base [DevRam] = `MEM_OFFSET;      
     assign cfg_device_addr_mask [DevRam] = ~(MemSize - 1);   
@@ -87,6 +94,12 @@ module soc_top (
     assign cfg_device_addr_mask [DevUart] = ~32'h0000_0FFF;
     assign cfg_device_addr_base [DevI2c] = 32'h1000_3000;
     assign cfg_device_addr_mask [DevI2c] = ~32'h0000_0FFF;
+    assign cfg_device_addr_base [DevRom] = `ROM_BASE;
+    assign cfg_device_addr_mask [DevRom] = ~(`ROM_SIZE - 1);
+
+    // instruction fetch does not use the bus : pick rom or ram by address
+    assign instr_sel_rom = ((instr_addr & ~(`ROM_SIZE - 1)) == `ROM_BASE);
+    assign instr_rdata = (instr_sel_rom == 1'b1) ? rom_instr_rdata : ram_instr_rdata;
 
     // interrupt lines (clint / plic -> core_top -> csr)
     logic timer_irq;
@@ -131,7 +144,9 @@ module soc_top (
         .cfg_device_addr_mask (cfg_device_addr_mask)
     );
 
-    core_top u_core_top (
+    core_top #(
+        .REBOOT_ADDR (REBOOT_ADDR)
+    ) u_core_top (
         .clk_i (clk_i),
         .rst_i (rst_i),
 
@@ -161,7 +176,7 @@ module soc_top (
 
         .inst_ce_i (instr_ce),
         .pc_i (instr_addr),
-        .inst_o (instr_rdata),
+        .inst_o (ram_instr_rdata),
 
         .we_i (device_req [DevRam] & device_we [DevRam]),
         .addr_i (device_addr [DevRam]),
@@ -302,6 +317,23 @@ module soc_top (
         .sda_i (i2c_sda_i),
         .sda_oe_o (i2c_sda_oe_o),
         .irq_o (i2c_irq)
+    );
+
+    boot_rom #(
+        .SizeBytes (`ROM_SIZE),
+        .InitFile (BootFile)
+    ) boot_rom0 (
+        .inst_ce_i (instr_ce && instr_sel_rom),
+        .pc_i (instr_addr),
+        .inst_o (rom_instr_rdata),
+
+        .req_i (device_req [DevRom]),
+        .we_i (device_we [DevRom]),
+        .addr_i (device_addr [DevRom]),
+
+        .rvalid_o (device_rvalid [DevRom]),
+        .rdata_o (device_rdata [DevRom]),
+        .err_o (device_err [DevRom])
     );
 
     assign device_rvalid [DevRam] = device_req [DevRam];

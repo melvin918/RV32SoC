@@ -1,6 +1,8 @@
 `include "defines.v"
 
-module core_top (
+module core_top #(
+    parameter REBOOT_ADDR = 32'h0000_0000      //first pc after reset
+)(
 
     input wire clk_i,
     input wire rst_i,
@@ -238,14 +240,17 @@ module core_top (
     assign data_req_o = (mem_mem_req_o == 1'b1) && (int_trap_enter_o == 1'b0);
     assign data_be_o = 4'hF;
     assign rom_inst_wire = instr_rdata_i;
-    //a store in MEM hit by a trap must not write (after an interrupt it runs again)
-    assign data_we_o = (mem_mem_we_o == `WRITE_EN) && (int_trap_enter_o == 1'b0);
+    //only req is gated by the trap (devices write on req && we); gating we too makes a loop
+    //with the boot rom: we -> err -> trap -> we
+    assign data_we_o = (mem_mem_we_o == `WRITE_EN);
     assign data_addr_o = mem_mem_addr_o;   
     assign data_wdata_o = mem_mem_data_o;
     assign ram_data_o = data_rdata_i;
 
 
-    if_stage if_stage0(
+    if_stage #(
+        .REBOOT_ADDR(REBOOT_ADDR)
+    ) if_stage0(
         .clk_i(clk_i),
         .rst_i(rst_i),
         .inst_i(rom_inst_wire),

@@ -89,8 +89,9 @@ flowchart TB
 | `0x1000_1000` ~ `0x1000_1FFF` | Timer | 2 | `timer.v` |
 | `0x1000_2000` ~ `0x1000_2FFF` | UART | 3 | `uart.v` |
 | `0x1000_3000` ~ `0x1000_3FFF` | I2C | 4 | `i2c.v` |
+| `0x2000_0000` ~ `0x2000_0FFF` | Boot ROM，4 KiB，唯讀（寫入觸發 `mcause = 7`） | – | `boot_rom.v` |
 
-重置後從 `0x0000_0000` 開始執行。C 程式用的位址與位元定義都在 [`test_source/soc_reg.h`](test_source/soc_reg.h)。
+重置後預設從 `0x0000_0000` 開始執行；參數 `REBOOT_ADDR` 可改成從 Boot ROM 開機（`make bootrom`）。C 程式用的位址與位元定義都在 [`test_source/soc_reg.h`](test_source/soc_reg.h)。
 
 ## 設計重點
 
@@ -271,6 +272,7 @@ int main(void)
 | `make clint` / `make plic` | 中斷控制器 |
 | `make bp` | 分支預測 |
 | `make gpio` / `make gptimer` / `make uart` / `make i2c` | 周邊：單元測試 + C 程式 |
+| `make bootrom` | Boot ROM：單元測試 + 從 ROM 開機、防寫、跳到 RAM |
 | `make hello` / `make ctest` | C 執行環境與 console |
 | `make timer` | 用 CLINT 做計時器中斷的 C 示範（不是 `timer.v` 的測試） |
 | `make coremark` | CoreMark 跑分 |

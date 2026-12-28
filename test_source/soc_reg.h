@@ -7,12 +7,16 @@
  *   0x1000_1000 ~ 0x1000_1FFF : TIMER (general purpose, PLIC source 2)
  *   0x1000_2000 ~ 0x1000_2FFF : UART (8N1, PLIC source 3)
  *   0x1000_3000 ~ 0x1000_3FFF : I2C (single master, PLIC source 4)
+ *   0x2000_0000 ~ 0x2000_0FFF : boot ROM (4 KiB, a store is an access fault)
  */
 #ifndef SOC_REG_H
 #define SOC_REG_H
 
 #define RAM_BASE   0x00000000u
 #define RAM_SIZE   0x00200000u
+
+#define ROM_BASE   0x20000000u
+#define ROM_SIZE   0x00001000u
 
 #define CTRL_BASE  0x00200000u   /* console base                         */
 #define CTRL_OUT   0x4u          /* write: wdata[7:0] -> 1 char           */
