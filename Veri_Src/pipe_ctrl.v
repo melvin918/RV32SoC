@@ -4,6 +4,9 @@ module pipe_ctrl (
 
     input wire rst_i,
     
+    //from soc_top (instruction not ready: icache miss or slow memory)
+    input wire stall_if_i,
+
     //flush from id
     input wire stall_id_i,  // load hazard
 
@@ -40,6 +43,10 @@ module pipe_ctrl (
         // stall pc, IF_ID, ID_EXE, EXE_MEM
         else if (stall_exe_i == 1'b1) 
             stall_o = 6'b001111;     
+
+        // stall pc, IF_ID gets a bubble. Last: when ID is held too, IF_ID must hold, not bubble
+        else if (stall_if_i == 1'b1)
+            stall_o = 6'b000011;
 
         else
             stall_o = 6'b000000;

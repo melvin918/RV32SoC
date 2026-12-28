@@ -27,10 +27,25 @@ TEST_S     = $(TEST_DIR)/test.S
 TEST_ELF   = $(TEST_DIR)/test.elf
 TEST_BIN   = $(TEST_DIR)/test.bin
 
+# 指令記憶體組態，任何測試都可以加，例如：make isa ICACHE=1 IMEM_LATENCY=10
+#   ICACHE       = 1：使用 4 KiB I-Cache
+#   IMEM_LATENCY = n：RAM 多等 n 個 clk 才送出指令
+# 預設（0 / 0）時序和沒有快取時相同；其他組態各有自己的編譯目錄
+ICACHE       ?= 0
+IMEM_LATENCY ?= 0
+ifeq ($(ICACHE)$(IMEM_LATENCY),00)
+SIM_DIR = obj_dir
+else
+SIM_DIR = obj_dir_ic$(ICACHE)_lat$(IMEM_LATENCY)
+endif
+SIM_CFG = -GICACHE_EN=$(ICACHE) -GIMEM_LATENCY=$(IMEM_LATENCY)
+export ICACHE IMEM_LATENCY
+export SIM = ./$(SIM_DIR)/V$(TOP_MODULE)
+
 # ==========================================
 # 執行規則 (Target Rules)
 # ==========================================
-.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp gpio gptimer uart i2c coremark bootrom
+.PHONY: all build_rv build_sim run wave clean isa ctest hello crun csr clint trap plic isa_mi timer bp gpio gptimer uart i2c coremark bootrom icache icache_bench
 
 # 預設輸入 make 時，同時編譯組語與 Verilog 硬體
 all: build_rv build_sim
@@ -42,12 +57,13 @@ build_rv: $(TEST_S)
 
 # 2. 呼叫 Verilator 將 Verilog 轉成 C++ 模型，並與 tb.cpp 編譯出執行檔
 build_sim:
-	$(VERILATOR) -Wno-fatal -I$(V_SRC_DIR) --cc --top-module $(TOP_MODULE) $(V_TOP) --exe $(TB_CPP) --trace --build
+	$(VERILATOR) -Wno-fatal -I$(V_SRC_DIR) --cc --top-module $(TOP_MODULE) $(V_TOP) --exe $(TB_CPP) --trace --build \
+		$(SIM_CFG) -Mdir $(SIM_DIR)
 
 # 3. 執行模擬 (對應你之前的 make run)
 run:
 	mkdir -p log
-	./obj_dir/V$(TOP_MODULE) $(TEST_BIN)
+	./$(SIM_DIR)/V$(TOP_MODULE) $(TEST_BIN)
 
 # 4. 開啟波形圖 (對應你之前的 make wave)
 wave:
@@ -75,7 +91,7 @@ ctest: build_sim
 	$(RV_GCC) $(RV_ARCH) -o $(CTEST_ELF) $(CTEST_S)
 	$(RV_OBJCOPY) -O binary $(CTEST_ELF) $(CTEST_BIN)
 	mkdir -p log
-	./obj_dir/V$(TOP_MODULE) $(CTEST_BIN)
+	./$(SIM_DIR)/V$(TOP_MODULE) $(CTEST_BIN)
 	@echo "---- log/console.log ----"
 	@cat log/console.log
 
@@ -108,7 +124,7 @@ csr: build_sim
 	$(RV_OBJCOPY) -O binary $(CSRTEST_ELF) $(CSRTEST_BIN)
 	$(RV_OBJDUMP) -d $(CSRTEST_ELF) > $(TEST_DIR)/csr_test.dump
 	mkdir -p log
-	./obj_dir/V$(TOP_MODULE) $(CSRTEST_BIN)
+	./$(SIM_DIR)/V$(TOP_MODULE) $(CSRTEST_BIN)
 
 # 10. CLINT 測試
 #    (1) 單元測試 tb_clint.v：暫存器讀寫、mtime 遞增、中斷線
@@ -127,7 +143,7 @@ clint: build_sim
 	$(RV_GCC) $(RV_ARCH) -o $(CLINTTEST_ELF) $(CLINTTEST_S)
 	$(RV_OBJCOPY) -O binary $(CLINTTEST_ELF) $(CLINTTEST_BIN)
 	mkdir -p log
-	./obj_dir/V$(TOP_MODULE) $(CLINTTEST_BIN)
+	./$(SIM_DIR)/V$(TOP_MODULE) $(CLINTTEST_BIN)
 
 # 11. Trap 測試
 #    trap_test.S   ：ecall / mret、software / timer 中斷、優先權、精確中斷
@@ -142,7 +158,7 @@ trap: build_sim
 		$(RV_OBJCOPY) -O binary $(TEST_DIR)/$$p.elf $(TEST_DIR)/$$p.bin || exit 1; \
 		$(RV_OBJDUMP) -d $(TEST_DIR)/$$p.elf > $(TEST_DIR)/$$p.dump; \
 		echo "---- $$p ----"; \
-		./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/$$p.bin || exit 1; \
+		./$(SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/$$p.bin || exit 1; \
 	done
 
 # 12. PLIC / 外部中斷測試
@@ -160,7 +176,7 @@ plic: build_sim
 	$(RV_OBJCOPY) -O binary $(TEST_DIR)/plic_test.elf $(TEST_DIR)/plic_test.bin
 	$(RV_OBJDUMP) -d $(TEST_DIR)/plic_test.elf > $(TEST_DIR)/plic_test.dump
 	mkdir -p log
-	./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/plic_test.bin --ext-irq
+	./$(SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/plic_test.bin --ext-irq
 
 # 8. 裸機 C 程式：boot.S + util.c + kprintf.c + <PROG>.c，用 link.ld 連結
 #    make hello                 -> 編譯並模擬 helloworld.c
@@ -183,7 +199,7 @@ $(TEST_DIR)/%.bin: $(TEST_DIR)/%.elf
 
 crun: build_sim $(TEST_DIR)/$(PROG).bin
 	mkdir -p log
-	./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/$(PROG).bin --halt-only
+	./$(SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/$(PROG).bin --halt-only
 	@echo "---- log/console.log ----"
 	@cat log/console.log
 
@@ -214,7 +230,7 @@ bp: build_sim
 	$(RV_OBJCOPY) -O binary $(TEST_DIR)/bp_test.elf $(TEST_DIR)/bp_test.bin
 	$(RV_OBJDUMP) -d $(TEST_DIR)/bp_test.elf > $(TEST_DIR)/bp_test.dump
 	mkdir -p log
-	./obj_dir/V$(TOP_MODULE) $(TEST_DIR)/bp_test.bin
+	./$(SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/bp_test.bin
 
 # 15. GPIO 測試
 #    (1) 單元測試 tb_gpio.v：暫存器、同步器、上升緣 / 高電位、寫 1 清除
@@ -290,7 +306,7 @@ coremark: build_sim
 	$(RV_OBJDUMP) -d $(CM_DIR)/coremark.elf > $(CM_DIR)/coremark.dump
 	$(RV_OBJCOPY) -O binary $(CM_DIR)/coremark.elf $(CM_DIR)/coremark.bin
 	mkdir -p log
-	./obj_dir/V$(TOP_MODULE) $(CM_DIR)/coremark.bin --halt-only --no-trace --max-cycles=$(CM_MAX_CYCLE)
+	./$(SIM_DIR)/V$(TOP_MODULE) $(CM_DIR)/coremark.bin --halt-only --no-trace --max-cycles=$(CM_MAX_CYCLE)
 	@grep -q "^Correct operation validated" log/console.log
 
 # 20. Boot ROM 測試
@@ -299,7 +315,7 @@ coremark: build_sim
 #        再跳到 RAM 執行 helloworld.c。另外編譯一份模擬器，不影響其他測試的 obj_dir
 #    預期：[PASS]、[boot] 訊息、最後是 helloworld 的 PASS
 BOOT_UNIT_DIR = obj_dir_bootrom_unit
-BOOT_SIM_DIR  = obj_dir_bootrom
+BOOT_SIM_DIR  = $(SIM_DIR)_bootrom
 BOOT_ARCH     = -march=rv32im_zicsr_zifencei -mabi=ilp32 -nostdlib -nostartfiles -ffreestanding
 BOOT_SRCS     = $(TEST_DIR)/bootrom_start.S $(TEST_DIR)/bootrom.c $(TEST_DIR)/kprintf.c
 
@@ -318,14 +334,42 @@ bootrom: $(TEST_DIR)/bootrom.hex $(TEST_DIR)/helloworld.bin
 	./$(BOOT_UNIT_DIR)/Vtb_boot_rom | tee $(BOOT_UNIT_DIR)/result.log
 	@grep -q "^\[PASS\]" $(BOOT_UNIT_DIR)/result.log
 	$(VERILATOR) -Wno-fatal -I$(V_SRC_DIR) --cc --top-module $(TOP_MODULE) $(V_TOP) --exe $(TB_CPP) --trace --build \
-		-GREBOOT_ADDR=536870912 -GBootFile='"$(TEST_DIR)/bootrom.hex"' -Mdir $(BOOT_SIM_DIR)
+		-GREBOOT_ADDR=536870912 -GBootFile='"$(TEST_DIR)/bootrom.hex"' -Mdir $(BOOT_SIM_DIR) $(SIM_CFG)
 	./$(BOOT_SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/helloworld.bin --halt-only
 	@grep -q "^\[boot\] jump to RAM" log/console.log
 	@grep -q "^PASS" log/console.log
 
+# 21. I-Cache 測試
+#    (1) 單元測試 tb_icache.v：命中、補行、換行、補行途中換 PC 或 fence.i，隨機比對
+#    (2) 全 SoC 測試 icache_test.S（ICACHE=1、IMEM_LATENCY=10）
+#    預期：兩個都印出 [PASS]
+#    make icache_bench：CoreMark 在 4 種組態下的比較（各 1 次迭代）
+ICACHE_UNIT_DIR = obj_dir_icache_unit
+
+icache:
+	$(VERILATOR) -Wno-fatal -Wno-lint -I$(V_SRC_DIR) --binary --top-module tb_icache \
+		$(TEST_DIR)/tb_icache.v -Mdir $(ICACHE_UNIT_DIR) > /dev/null
+	./$(ICACHE_UNIT_DIR)/Vtb_icache | tee $(ICACHE_UNIT_DIR)/result.log
+	@grep -q "^\[PASS\]" $(ICACHE_UNIT_DIR)/result.log
+	$(MAKE) icache_soc ICACHE=1 IMEM_LATENCY=10
+
+.PHONY: icache_soc
+icache_soc: build_sim
+	$(RV_GCC) $(BP_ARCH) -o $(TEST_DIR)/icache_test.elf $(TEST_DIR)/icache_test.S
+	$(RV_OBJCOPY) -O binary $(TEST_DIR)/icache_test.elf $(TEST_DIR)/icache_test.bin
+	$(RV_OBJDUMP) -d $(TEST_DIR)/icache_test.elf > $(TEST_DIR)/icache_test.dump
+	mkdir -p log
+	./$(SIM_DIR)/V$(TOP_MODULE) $(TEST_DIR)/icache_test.bin
+
+icache_bench:
+	@for c in "0 0" "0 10" "1 0" "1 10"; do set -- $$c; \
+		$(MAKE) coremark ITERATIONS=1 ICACHE=$$1 IMEM_LATENCY=$$2 > log/bench.log 2>&1 || { tail -5 log/bench.log; exit 1; }; \
+		echo "ICACHE=$$1 IMEM_LATENCY=$$2 : $$(grep -E '^(Total ticks  |CPI|CoreMark / MHz)' log/console.log | tr -s ' ' | tr '\n' ' ')"; \
+	done
+
 # 6. 清除暫存檔 (對應你剛剛失敗的 make clean)
 clean:
-	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit obj_dir_gpio_unit obj_dir_gptimer_unit obj_dir_uart_unit obj_dir_i2c_unit obj_dir_bootrom_unit obj_dir_bootrom
+	rm -rf obj_dir obj_dir_csr_unit obj_dir_clint_unit obj_dir_plic_unit obj_dir_bp_unit obj_dir_gpio_unit obj_dir_gptimer_unit obj_dir_uart_unit obj_dir_i2c_unit obj_dir_bootrom_unit obj_dir_icache_unit obj_dir_bootrom obj_dir_ic?_lat*
 	rm -f $(TEST_DIR)/*.elf $(TEST_DIR)/*.bin $(TEST_DIR)/*.dump $(TEST_DIR)/*.hex
 	rm -f coremark/*.elf coremark/*.bin coremark/*.dump
 	rm -f wave.vcd

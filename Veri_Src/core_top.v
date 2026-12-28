@@ -13,9 +13,12 @@ module core_top #(
     input wire irq_external_i,
 
     input wire [`DATA_WIDTH-1:0] instr_rdata_i,
+    input wire instr_stall_i,      //instr_rdata_i is not ready
 
     output reg instr_ce_o,
     output reg [`ADDR_WIDTH-1:0] instr_addr_o,
+    output wire instr_kill_o,      //pc changes in this clk (jump or trap): this fetch is not needed
+    output wire icache_inval_o,    //fence.i in EXE
 
     input wire [`DATA_WIDTH-1:0] data_rdata_i,
     input wire data_err_i,
@@ -236,6 +239,9 @@ module core_top #(
 
     assign instr_ce_o = cpu_ce_wire;
     assign instr_addr_o = cpu_pc_wire;
+    assign instr_kill_o = (exe_redirect_en_o == 1'b1) || (int_flush_o == 1'b1);
+    //fence.i runs as jal x0,+4. In EXE every older store is in MEM or done, so the refetch sees it
+    assign icache_inval_o = (id_exe_inst_valid_o == 1'b1) && (id_exe_inst_o == `JAL_NEXT);
     //no request for a killed inst: reading a device may have side effects
     assign data_req_o = (mem_mem_req_o == 1'b1) && (int_trap_enter_o == 1'b0);
     assign data_be_o = 4'hF;
@@ -286,7 +292,7 @@ module core_top #(
 
     pipe_ctrl pipe_ctrl0(
         .rst_i(rst_i),
-        //.stall_if_i(if_stall_o), 
+        .stall_if_i(instr_stall_i), 
         .stall_id_i(id_stall_o), 
         .stall_exe_i(exe_stall_o),
         .jump_en_i(exe_redirect_en_o),

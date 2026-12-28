@@ -7,7 +7,7 @@
 RT=riscv-tests
 ENV=isa_env
 OUT=isa_build
-SIM=./obj_dir/Vsoc_top
+SIM=${SIM:-./obj_dir/Vsoc_top}
 
 GCC=riscv64-unknown-elf-gcc
 OBJCOPY=riscv64-unknown-elf-objcopy

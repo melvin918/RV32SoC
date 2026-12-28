@@ -97,6 +97,8 @@ flowchart TB
 
 **分支預測**：在 IF 用 64 項 BTB 與 2-bit BHT 預測下一個 PC，在 EXE 檢查「方向」與「目的地」，猜錯才清掉 IF、ID。`fence.i` 需要靠清除管線來重新取指令，所以刻意不讓預測器學習它，避免清除動作被「猜對」而省略。
 
+**I-Cache（可選，預設關閉）**：4 KiB、Direct-Mapped、每條 line 16 bytes，命中時不多花 clk。補行途中若遇到分支修正、中斷或 `fence.i`，都不會留下錯誤的指令。`make isa ICACHE=1 IMEM_LATENCY=10` 可在開啟快取、記憶體多等 10 個 clk 的組態下執行測試，其他目標也能加這兩個參數。
+
 **精確中斷**：中斷與例外都統一在 MEM 決定：較早的指令全部做完，出錯的指令和後面的指令不留下任何作用。被中斷取消的 load 也不會送出 bus 請求，因此讀取 PLIC claim 這類有副作用的暫存器時，不會遺失中斷。
 
 **冒險處理**：EXE、MEM 的結果直接 forward 到 ID，只有 load-use 需要暫停。CSR 也有 forwarding，而且轉送的是合法化之後的值，和真正寫入 CSR 的結果一致。
@@ -273,6 +275,7 @@ int main(void)
 | `make bp` | 分支預測 |
 | `make gpio` / `make gptimer` / `make uart` / `make i2c` | 周邊：單元測試 + C 程式 |
 | `make bootrom` | Boot ROM：單元測試 + 從 ROM 開機、防寫、跳到 RAM |
+| `make icache` / `make icache_bench` | I-Cache：單元測試 + 全 SoC 測試 / CoreMark 在 4 種組態下的比較 |
 | `make hello` / `make ctest` | C 執行環境與 console |
 | `make timer` | 用 CLINT 做計時器中斷的 C 示範（不是 `timer.v` 的測試） |
 | `make coremark` | CoreMark 跑分 |
@@ -309,6 +312,8 @@ Veri_Src/          RTL
   core_top.v         CPU 頂層
   if_*, id*, exe*, mem*   管線各階段與管線暫存器
   branch_predict.v   BTB + BHT
+  icache.v           I-Cache
+  imem_delay.v       模擬較慢的指令記憶體
   pipe_ctrl.v        stall / flush
   interrupt_ctrl.v   決定要不要進入 trap中斷
   csr.v              CSR

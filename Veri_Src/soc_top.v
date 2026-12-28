@@ -3,6 +3,8 @@
 
 module soc_top #(
   parameter REBOOT_ADDR = 32'h0000_0000,       // first pc after reset, `ROM_BASE = boot rom
+  parameter int ICACHE_EN = 0,                  // 1 = 4 KiB instruction cache
+  parameter int IMEM_LATENCY = 0,              // extra clk before the RAM answers a fetch
   parameter string BootFile = ""               // boot rom image, one 32-bit hex word per line
 )(
 
@@ -77,6 +79,16 @@ module soc_top #(
     logic [`DATA_WIDTH-1:0] ram_instr_rdata;
     logic [`DATA_WIDTH-1:0] rom_instr_rdata;
     logic instr_sel_rom;                             // 1 = pc is in the boot rom
+    logic instr_kill;
+    logic instr_stall;
+    logic icache_inval;
+    logic ram_fetch;                                 // IF wants an instruction from RAM
+
+    // instruction side of the RAM (icache or IF -> imem_delay -> dpram)
+    logic imem_req;
+    logic [`ADDR_WIDTH-1:0] imem_addr;
+    logic imem_rvalid;
+    logic [`DATA_WIDTH-1:0] imem_rdata;
 
     assign cfg_device_addr_base [DevRam] = `MEM_OFFSET;      
     assign cfg_device_addr_mask [DevRam] = ~(MemSize - 1);   
@@ -100,6 +112,46 @@ module soc_top #(
     // instruction fetch does not use the bus : pick rom or ram by address
     assign instr_sel_rom = ((instr_addr & ~(`ROM_SIZE - 1)) == `ROM_BASE);
     assign instr_rdata = (instr_sel_rom == 1'b1) ? rom_instr_rdata : ram_instr_rdata;
+    // the boot rom is not cached; a pc outside RAM is a fetch fault, nothing to read
+    assign ram_fetch = instr_ce && !instr_kill && (instr_addr < `MEM_SIZE);
+
+    generate
+        if (ICACHE_EN != 0) begin : gen_icache
+            icache icache0 (
+                .clk_i (clk_i),
+                .rst_i (rst_i),
+
+                .req_i (ram_fetch),
+                .addr_i (instr_addr),
+                .inst_o (ram_instr_rdata),
+                .stall_o (instr_stall),
+
+                .inval_i (icache_inval),
+
+                .mem_req_o (imem_req),
+                .mem_addr_o (imem_addr),
+                .mem_rvalid_i (imem_rvalid),
+                .mem_rdata_i (imem_rdata)
+            );
+        end
+        else begin : gen_no_icache
+            assign imem_req = ram_fetch;
+            assign imem_addr = instr_addr;
+            assign ram_instr_rdata = imem_rdata;
+            assign instr_stall = ram_fetch && !imem_rvalid;
+        end
+    endgenerate
+
+    imem_delay #(
+        .Latency (IMEM_LATENCY),
+        .BurstBytes ((ICACHE_EN != 0) ? 16 : 4)
+    ) imem_delay0 (
+        .clk_i (clk_i),
+        .rst_i (rst_i),
+        .req_i (imem_req),
+        .addr_i (imem_addr),
+        .rvalid_o (imem_rvalid)
+    );
 
     // interrupt lines (clint / plic -> core_top -> csr)
     logic timer_irq;
@@ -157,6 +209,9 @@ module soc_top #(
         .instr_ce_o (instr_ce),
         .instr_addr_o (instr_addr),
         .instr_rdata_i (instr_rdata),
+        .instr_stall_i (instr_stall),
+        .instr_kill_o (instr_kill),
+        .icache_inval_o (icache_inval),
 
         .data_req_o (host_req [HostCore]),
         .data_we_o (host_we [HostCore]),
@@ -174,9 +229,9 @@ module soc_top #(
         .clk_i (clk_i),
         .rst_i (rst_i),
 
-        .inst_ce_i (instr_ce),
-        .pc_i (instr_addr),
-        .inst_o (ram_instr_rdata),
+        .inst_ce_i (imem_req),
+        .pc_i (imem_addr),
+        .inst_o (imem_rdata),
 
         .we_i (device_req [DevRam] & device_we [DevRam]),
         .addr_i (device_addr [DevRam]),
